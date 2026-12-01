@@ -55,7 +55,7 @@
   function digitsOnly(s) { return (s || '').replace(/\D/g, ''); }
   function maskRrn(rrn) {
     const d = digitsOnly(rrn);
-    if (d.length < 7) return '******-*******';
+    if (d.length < 7) return '••••••-•••••••';
     return d.slice(0, 6) + '-' + d[6] + '******';
   }
   function prettyRrn(rrn) {
@@ -444,20 +444,22 @@
       const box = $(g.el);
       if (!box) return;
       const options = Object.keys(checks[g.key] || {});
-      const wrap = box.parentElement; // field-label 앞뒤 정리용
+      const label = box.previousElementSibling;
       box.innerHTML = '';
       if (!options.length) {
         box.classList.add('hidden');
+        if (label && label.classList.contains('field-label')) label.classList.add('hidden');
         return;
       }
       box.classList.remove('hidden');
+      if (label && label.classList.contains('field-label')) label.classList.remove('hidden');
       options.forEach((val) => {
         const b = document.createElement('button');
         b.className = 'chip' + (isSelected(g.key, val) ? ' on' : '');
         b.textContent = CHIP_LABEL[val] || val;
         b.dataset.value = val;
         b.addEventListener('click', () => {
-          toggleChip(g.key, val, g.single);
+          toggleChip(g.key, val, g.single, b);
         });
         box.appendChild(b);
       });
@@ -468,7 +470,7 @@
     const cur = state.claims[group];
     return Array.isArray(cur) ? cur.indexOf(val) >= 0 : cur === val;
   }
-  function toggleChip(group, val, single) {
+  function toggleChip(group, val, single, btn) {
     if (single) state.claims[group] = state.claims[group] === val ? null : val;
     else {
       const arr = Array.isArray(state.claims[group]) ? state.claims[group].slice() : [];
@@ -476,7 +478,15 @@
       if (i >= 0) arr.splice(i, 1); else arr.push(val);
       state.claims[group] = arr;
     }
-    renderChips();
+    // 목록 전체를 다시 그리지 않고 눌린 칩만 갱신(깜빡임 없음)
+    const box = btn && btn.parentElement;
+    if (box) {
+      Array.from(box.children).forEach((c) => {
+        c.classList.toggle('on', isSelected(group, c.dataset.value));
+      });
+    } else {
+      renderChips();
+    }
   }
 
   /* ---------------- 서명 ---------------- */
