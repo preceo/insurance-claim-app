@@ -756,7 +756,8 @@
     const doc = await PDFDocument.load(tplBytes);
     doc.registerFontkit(window.fontkit);
     const fontBytes = await getFontBytes();
-    const font = await doc.embedFont(fontBytes, { subset: true });
+    // subset:true 는 NanumGothic 서브셋의 글리프 매핑이 깨져 한글이 뭉개지므로 전체 임베드(약 730KB)를 사용한다
+    const font = await doc.embedFont(fontBytes, { subset: false });
     const page = doc.getPage(tpl.pageIndex);
     const H = page.getHeight();
     const ink = rgb(0.03, 0.06, 0.28);
