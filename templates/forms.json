@@ -1,0 +1,136 @@
+{
+  "version": "1.1.0",
+  "units": "pt (1/72 inch), A4 = 595.28 x 841.89",
+  "coordinateSystem": "원점은 페이지 좌상단, x는 왼쪽에서, y는 위에서부터 잰 기준선(baseline) 위치. pdf-lib에서는 y' = pageHeight - y 로 변환해 사용한다.",
+  "templates": [
+    {
+      "id": "db",
+      "insurer": "DB손해보험",
+      "title": "보험금 청구서 (장기보상·표준)",
+      "file": "templates/db_standard.pdf",
+      "pages": 7,
+      "pageIndex": 0,
+      "accent": "#00a05a",
+      "source": {
+        "url": "https://www.idbins.com/pcweb/bizxpress/ct/dc/__etc/DB손해보험-[장기보상]보험금청구서(표준)_7P 20260729.pdf",
+        "formCode": "P-0163-1609-0005",
+        "note": "DB손해보험 공식 배포 양식 2026-07-29판 (7페이지)",
+        "retrieved": "2026-12-02"
+      },
+      "fields": {
+        "name":          { "x": 173.1, "y": 153.4, "size": 18, "maxWidth": 66 },
+        "rrn":           { "x": 305.6, "y": 153.4, "size": 17, "maxWidth": 100 },
+        "company":       { "x": 167.6, "y": 177.5, "size": 17, "maxWidth": 72 },
+        "dept":          { "x": 323.1, "y": 177.5, "size": 17, "maxWidth": 72 },
+        "job":           { "x": 482.5, "y": 177.5, "size": 17, "maxWidth": 72 },
+        "address":       { "x": 280.7, "y": 200.2, "size": 15, "maxWidth": 276 },
+        "phone":         { "x": 157.8, "y": 242.7, "size": 15, "maxWidth": 78 },
+        "email":         { "x": 295.1, "y": 242.7, "size": 14, "maxWidth": 110 },
+        "accidentDate":  { "y": 379.5, "size": 17, "parts": { "year": 128.7, "month": 168.0, "day": 199.5, "hour": 230.9, "minute": 262.2 }, "align": "center" },
+        "diagnosis":     { "x": 436.7, "y": 380.4, "size": 15, "maxWidth": 124 },
+        "accidentPlace": { "x": 173.8, "y": 405.9, "size": 15, "maxWidth": 120 },
+        "hospital":      { "x": 448.9, "y": 405.9, "size": 15, "maxWidth": 110 },
+        "detail":        { "x": 112.0, "y": 428.5, "size": 13, "maxWidth": 440, "lineHeight": 15.5, "lines": 2 },
+        "bank":          { "x": 373.1, "y": 561.0, "size": 16, "maxWidth": 78 },
+        "account":       { "x": 179.7, "y": 560.0, "size": 16, "maxWidth": 190 },
+        "holder":        { "x": 475.4, "y": 560.3, "size": 16, "maxWidth": 82 },
+        "writeDate":     { "y": 697.7, "size": 16, "parts": { "year": 83.0, "month": 139.4, "day": 190.6 }, "align": "center" },
+        "signName":      { "x": 450.0, "y": 701.0, "size": 17, "maxWidth": 46 },
+        "signature":     { "x": 500.0, "y": 671.5, "w": 46.0, "h": 30.0 }
+      },
+      "checks": {
+        "accidentType": {
+          "질병": [166.0, 348.0],
+          "상해": [124.0, 348.0],
+          "교통사고": [207.5, 348.0],
+          "기타": [248.5, 348.0]
+        },
+        "claimCoverage": {
+          "입원": [126.0, 512.0],
+          "통원": [170.3, 512.0],
+          "수술": [204.4, 512.0],
+          "진단": [238.6, 512.0],
+          "사망": [272.7, 512.0],
+          "장해": [306.9, 512.0],
+          "비용": [341.0, 512.0],
+          "기타": [375.2, 512.0]
+        },
+        "claimKind": {
+          "최초": [399.8, 348.0],
+          "추가": [450.6, 348.0]
+        }
+      },
+      "notes": [
+        "공식 7페이지 양식 중 1페이지(청구서)에 기재합니다. 2~5페이지 개인(신용)정보 동의서와 6~7페이지 지급절차 안내문은 원본 그대로 함께 출력됩니다.",
+        "동의서의 자필 서명과 동의 체크는 청구권자 본인이 직접 하도록 비워 둡니다."
+      ]
+    },
+    {
+      "id": "hyundai",
+      "insurer": "현대해상",
+      "title": "보험금청구서 (질병·상해)",
+      "file": "templates/hyundai_amends01.pdf",
+      "pages": 7,
+      "pageIndex": 0,
+      "accent": "#e8791e",
+      "source": {
+        "url": "https://www.hi.co.kr/data/CL/amends01.pdf",
+        "note": "현대해상 공식 배포 양식 (질병·상해, 고객콜센터 1588-5656)",
+        "retrieved": "2026-12-02"
+      },
+      "fields": {
+        "name":          { "x": 129.0, "y": 237.0, "size": 10, "maxWidth": 70 },
+        "rrn":           { "type": "digits", "size": 13, "y": 237.0,
+                           "centers": [262.1, 285.7, 309.6, 333.4, 357.3, 381.1, 432.6, 456.4, 480.3, 504.1, 527.9, 551.7, 558.0] },
+        "job":           { "x": 129.0, "y": 259.6, "size": 10, "maxWidth": 70 },
+        "contractorName":{ "x": 129.0, "y": 293.5, "size": 10, "maxWidth": 70 },
+        "contractorRrn": { "type": "digits", "size": 13, "y": 293.5,
+                           "centers": [262.1, 285.7, 309.6, 333.4, 357.3, 381.1, 432.6, 456.4, 480.3, 504.1, 527.9, 551.7, 558.0] },
+        "contactName":   { "x": 129.0, "y": 316.1, "size": 10, "maxWidth": 70 },
+        "phone":         { "x": 259.0, "y": 316.1, "size": 10, "maxWidth": 150 },
+        "email":         { "x": 407.0, "y": 344.0, "size": 8.5, "maxWidth": 156,
+                           "cover": { "x": 404.0, "y": 325.0, "w": 163.0, "h": 41.5 } },
+        "address":       { "x": 407.0, "y": 357.5, "size": 8.5, "maxWidth": 156 },
+        "accidentDate":  { "y": 416.3, "size": 10, "parts": { "year": 133.5, "month": 178.0, "day": 225.0, "hour": 275.0 }, "align": "center" },
+        "detail":        { "x": 84.0, "y": 456.5, "size": 8.5, "maxWidth": 244, "lineHeight": 10.0, "lines": 2,
+                           "cover": { "x": 82.5, "y": 445.3, "w": 253.0, "h": 24.5 } },
+        "hospital":      { "x": 492.0, "y": 461.0, "size": 8.5, "maxWidth": 73,
+                           "cover": { "x": 384.0, "y": 445.0, "w": 183.0, "h": 25.0 } },
+        "bank":          { "x": 84.0, "y": 628.5, "size": 9.5, "maxWidth": 100 },
+        "account":       { "x": 240.0, "y": 628.5, "size": 9.5, "maxWidth": 158 },
+        "holder":        { "x": 452.0, "y": 628.5, "size": 9.5, "maxWidth": 112 },
+        "writeDate":     { "y": 709.6, "size": 9.5, "parts": { "year": 114.6, "month": 169.0, "day": 210.5 }, "align": "center" },
+        "signName":      { "x": 359.0, "y": 709.6, "size": 10, "maxWidth": 90, "cover": { "x": 355.0, "y": 696.0, "w": 117.5, "h": 19.0 } },
+        "signature":     { "x": 476.0, "y": 696.8, "w": 86.0, "h": 17.0, "cover": { "x": 474.0, "y": 696.0, "w": 91.0, "h": 19.0 } }
+      },
+      "checks": {
+        "accidentType": {
+          "질병": [91.5, 436.0],
+          "상해": [160.8, 436.0],
+          "교통사고": [230.2, 436.0]
+        },
+        "claimKind": {
+          "신규": [391.4, 414.0],
+          "추가": [446.9, 414.0]
+        },
+        "treatType": {
+          "입원": [391.4, 436.0],
+          "통원": [447.4, 436.0]
+        },
+        "claimCoverage": {
+          "실손의료비": [85.2, 527.0],
+          "입원일당": [138.0, 527.0],
+          "진단비": [182.8, 527.0],
+          "수술비": [219.5, 527.0],
+          "후유장해": [257.9, 527.0],
+          "사망": [304.3, 527.0]
+        }
+      },
+      "notes": [
+        "현대해상 질병·상해 청구서 1페이지에 기재하며, 2~4페이지 개인정보 동의서, 5페이지 작성예시, 6~7페이지 안내문이 함께 출력됩니다.",
+        "진단명 기재란이 없어 '치료경위'에 진단명을 함께 적습니다.",
+        "동의서의 자필 서명과 동의 체크는 청구권자 본인이 직접 하도록 비워 둡니다."
+      ]
+    }
+  ]
+}

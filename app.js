@@ -1,0 +1,1227 @@
+/* ============================================================
+   클레임메이트 · 보험금 청구서 자동 작성 (1단계 파일럿)
+   - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
+   - PDF: pdf-lib + fontkit + NanumGothic(내장)
+   - 저장: localStorage 또는 Google Apps Script(구글시트/드라이브)
+   ============================================================ */
+(function () {
+  'use strict';
+
+  const LS_SETTINGS = 'cm.settings.v1';
+  const LS_CUSTOMERS = 'cm.customers.v1';
+  const CANARY_TEXT = 'CM-PILOT-OK';
+  const DEFAULT_MASTER = '1234';
+  const APP_VERSION = '1.0.0';
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  const state = {
+    step: 1,
+    templates: [],
+    template: null,
+    customers: [],
+    selectedId: null,
+    master: null,          // 잠금 해제 시에만 메모리에 보관
+    settings: { appsUrl: '', canary: '', repo: 'preceq/insurance-claim-app' },
+    claims: {},            // 그룹별 선택값
+    signature: null,       // PNG dataURL
+    attachments: [],
+    pdfBlob: null,
+    pdfName: '',
+    fontBytes: null,
+    result: null
+  };
+
+  /* ---------------- 유틸 ---------------- */
+  function toast(msg, ms) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add('hidden'), ms || 2200);
+  }
+  function fmtSize(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+  function todayISO() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function ymdDot(iso) { return (iso || '').replace(/-/g, '.'); }
+  function digitsOnly(s) { return (s || '').replace(/\D/g, ''); }
+  function maskRrn(rrn) {
+    const d = digitsOnly(rrn);
+    if (d.length < 7) return '******-*******';
+    return d.slice(0, 6) + '-' + d[6] + '******';
+  }
+  function prettyRrn(rrn) {
+    const d = digitsOnly(rrn);
+    if (d.length !== 13) return d;
+    return d.slice(0, 6) + '-' + d.slice(6);
+  }
+  function safeFile(name) {
+    return (name || 'claim').replace(/[\\/:*?"<>|\s]+/g, '_');
+  }
+
+  /* ---------------- 암호화 ---------------- */
+  const crypt = {
+    enc(plain, pass) { return CryptoJS.AES.encrypt(String(plain), String(pass)).toString(); },
+    dec(cipher, pass) {
+      try {
+        const s = CryptoJS.AES.decrypt(String(cipher), String(pass)).toString(CryptoJS.enc.Utf8);
+        return s || null;
+      } catch (e) { return null; }
+    }
+  };
+  function verifyMaster(pass) {
+    if (!state.settings.canary) return false;
+    return crypt.dec(state.settings.canary, pass) === CANARY_TEXT;
+  }
+
+  /* ---------------- 저장소 ---------------- */
+  const store = {
+    loadSettings() {
+      try {
+        const raw = localStorage.getItem(LS_SETTINGS);
+        if (raw) Object.assign(state.settings, JSON.parse(raw));
+      } catch (e) { /* ignore */ }
+    },
+    saveSettings() {
+      localStorage.setItem(LS_SETTINGS, JSON.stringify(state.settings));
+    },
+    loadCustomers() {
+      try {
+        const raw = localStorage.getItem(LS_CUSTOMERS);
+        state.customers = raw ? JSON.parse(raw) : [];
+      } catch (e) { state.customers = []; }
+    },
+    saveCustomers() {
+      localStorage.setItem(LS_CUSTOMERS, JSON.stringify(state.customers));
+    },
+    nextId() {
+      return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    }
+  };
+
+  function seedSamples() {
+    if (state.settings.canary) return;
+    // 최초 실행: 체험용 가상 고객 2명 + 기본 마스터 비밀번호 1234
+    state.settings.canary = crypt.enc(CANARY_TEXT, DEFAULT_MASTER);
+    store.saveSettings();
+    const mk = (o) => Object.assign({ id: store.nextId(), updatedAt: new Date().toISOString() }, o);
+    state.customers = [
+      mk({
+        name: '김민수', sample: true,
+        rrnEnc: crypt.enc('8001011234567', DEFAULT_MASTER),
+        phone: '010-2879-5523',
+        address: '성남시 분당구 서현로 100, 101동 1203호',
+        email: 'jinkyu@example.com',
+        company: '프라임에셋', dept: '감일지점', job: '보험설계',
+        bank: '국민은행', account: '012-3456-7891011', holder: '김민수'
+      }),
+      mk({
+        name: '이서연', sample: true,
+        rrnEnc: crypt.enc('9103152456789', DEFAULT_MASTER),
+        phone: '010-3312-7788',
+        address: '하남시 감일백제로180번길 16, 3층',
+        email: 'seoyeon.lee@example.com',
+        company: '프라임에셋', dept: '고객상담팀', job: '상담',
+        bank: '신한은행', account: '110-234-567890', holder: '이서연'
+      })
+    ];
+    store.saveCustomers();
+  }
+
+  /* ---------------- Apps Script 클라이언트 ---------------- */
+  const api = {
+    url() { return (state.settings.appsUrl || '').trim(); },
+    enabled() { return !!this.url(); },
+    jsonp(params) {
+      return new Promise((resolve, reject) => {
+        const cb = 'cmcb_' + Math.random().toString(36).slice(2);
+        const qs = Object.keys(params).map((k) => k + '=' + encodeURIComponent(params[k])).join('&');
+        const url = this.url() + (this.url().indexOf('?') >= 0 ? '&' : '?') + qs + '&callback=' + cb;
+        const s = document.createElement('script');
+        const timer = setTimeout(() => { cleanup(); reject(new Error('시간 초과')); }, 15000);
+        function cleanup() {
+          clearTimeout(timer);
+          if (s.parentNode) s.parentNode.removeChild(s);
+          try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+        }
+        window[cb] = (data) => { cleanup(); resolve(data); };
+        s.onerror = () => { cleanup(); reject(new Error('연결 실패')); };
+        s.src = url;
+        document.body.appendChild(s);
+      });
+    },
+    async post(payload) {
+      const res = await fetch(this.url(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        redirect: 'follow'
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+    async ping() { return this.jsonp({ action: 'ping' }); },
+    async customers() { return this.jsonp({ action: 'customers' }); }
+  };
+
+  /* ---------------- 잠금 ---------------- */
+  function isUnlocked() { return !!state.master; }
+  function setLockIcon() {
+    const b = $('#btnLock');
+    b.textContent = isUnlocked() ? '🔓' : '🔒';
+    b.classList.toggle('on', isUnlocked());
+  }
+  function openUnlock(after) {
+    $('#masterInput').value = '';
+    $('#masterError').textContent = '';
+    $('#unlockModal').classList.remove('hidden');
+    setTimeout(() => $('#masterInput').focus(), 120);
+    unlock._after = after || null;
+  }
+  function doUnlock() {
+    const pass = $('#masterInput').value;
+    if (!pass) { $('#masterError').textContent = '비밀번호를 입력하세요.'; return; }
+    if (!verifyMaster(pass)) { $('#masterError').textContent = '비밀번호가 맞지 않습니다.'; return; }
+    state.master = pass;
+    $('#unlockModal').classList.add('hidden');
+    setLockIcon();
+    renderCustomers();
+    toast('잠금이 해제되었습니다.');
+    const after = unlock._after; unlock._after = null;
+    if (typeof after === 'function') after();
+  }
+  function ensureUnlocked(after) {
+    if (isUnlocked()) { after(); return; }
+    openUnlock(after);
+  }
+
+  /* ---------------- 템플릿 ---------------- */
+  async function loadTemplates() {
+    const res = await fetch('templates/forms.json', { cache: 'no-cache' });
+    const data = await res.json();
+    state.templates = data.templates || [];
+    state.templates.forEach((t) => { t.pageIndex = t.pageIndex || 0; });
+  }
+
+  function renderInsurers() {
+    const box = $('#insurerList');
+    box.innerHTML = '';
+    state.templates.forEach((t) => {
+      const card = document.createElement('button');
+      card.className = 'insurer-card' + (state.template && state.template.id === t.id ? ' selected' : '');
+      card.dataset.id = t.id;
+      card.innerHTML =
+        '<div class="insurer-logo" style="background:' + (t.accent || '#0e7c66') + '">' +
+        (t.insurer || '').slice(0, 2) + '</div>' +
+        '<div class="insurer-body"><strong>' + t.insurer + '</strong>' +
+        '<span>' + t.title + ' · 공식 양식 ' + (t.pages || 1) + '페이지</span></div>' +
+        '<div class="insurer-check">✓</div>';
+      card.addEventListener('click', () => selectTemplate(t));
+      box.appendChild(card);
+    });
+  }
+
+  function selectTemplate(t) {
+    state.template = t;
+    renderInsurers();
+    renderChips();
+    renderCustomerLine();
+    updateNextState();
+    go(2);
+  }
+
+  /* ---------------- 고객 ---------------- */
+  function rrnOf(cust) {
+    if (!cust || !cust.rrnEnc) return '';
+    if (!isUnlocked()) return '';
+    return crypt.dec(cust.rrnEnc, state.master) || '';
+  }
+
+  function renderCustomers() {
+    const list = $('#customerList');
+    const q = ($('#custSearch').value || '').trim().toLowerCase();
+    const items = state.customers.filter((c) => {
+      if (!q) return true;
+      const hay = [c.name, c.phone, c.company, c.address].join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+    $('#lockBanner').classList.toggle('hidden', isUnlocked());
+    list.innerHTML = '';
+    if (!items.length) {
+      list.innerHTML = '<div class="empty-state">' +
+        (state.customers.length ? '검색 결과가 없습니다.' : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.') +
+        '</div>';
+      return;
+    }
+    items.forEach((c) => {
+      const unlocked = isUnlocked();
+      const full = rrnOf(c);
+      const revealed = unlocked && c._reveal;
+      const card = document.createElement('div');
+      card.className = 'customer-card' + (c.id === state.selectedId ? ' selected' : '');
+      card.innerHTML =
+        '<div class="cust-top">' +
+          '<span class="cust-name">' + esc(c.name) + '</span>' +
+          (c.sample ? '<span class="cust-badge">테스트</span>' : '') +
+          (c.id === state.selectedId ? '<span class="cust-badge" style="background:#e6f4f0;color:#0e7c66">선택됨</span>' : '') +
+          '<button class="cust-edit" data-act="edit" title="수정">✏️</button>' +
+        '</div>' +
+        '<div class="cust-rrn-row">' +
+          '<span class="cust-rrn ' + (revealed ? '' : 'masked') + '" data-rrn>' +
+            esc(revealed ? prettyRrn(full) : maskRrn(full)) + '</span>' +
+          '<button class="rrn-btn" data-act="reveal" ' + (unlocked ? '' : 'disabled') + '>👁 ' + (revealed ? '숨기기' : '전체보기') + '</button>' +
+          '<button class="rrn-btn" data-act="copy" ' + (unlocked ? '' : 'disabled') + '>📋 복사</button>' +
+        '</div>' +
+        '<div class="cust-meta">' + esc([c.phone, c.company].filter(Boolean).join(' · ') || '—') + '</div>' +
+        '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
+          (c.id === state.selectedId ? '선택 완료' : '이 고객으로 청구') + '</button>';
+      card.addEventListener('click', (ev) => {
+        const act = ev.target.closest('[data-act]');
+        if (!act) return;
+        const a = act.dataset.act;
+        if (a === 'edit') { openCustomerModal(c); return; }
+        if (a === 'reveal') {
+          ensureUnlocked(() => { c._reveal = !c._reveal; renderCustomers(); });
+          return;
+        }
+        if (a === 'copy') {
+          ensureUnlocked(async () => {
+            const rrn = rrnOf(c);
+            if (!rrn) return;
+            try {
+              await navigator.clipboard.writeText(prettyRrn(rrn));
+              toast('주민번호를 복사했습니다.');
+            } catch (e) {
+              const ta = document.createElement('textarea');
+              ta.value = prettyRrn(rrn); document.body.appendChild(ta); ta.select();
+              document.execCommand('copy'); ta.remove();
+              toast('주민번호를 복사했습니다.');
+            }
+          });
+          return;
+        }
+        if (a === 'pick') { pickCustomer(c); }
+      });
+      list.appendChild(card);
+    });
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (m) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  function pickCustomer(c) {
+    state.selectedId = c.id;
+    renderCustomers();
+    renderCustomerLine();
+    prefillFromCustomer(c);
+    updateNextState();
+  }
+
+  function currentCustomer() {
+    return state.customers.find((c) => c.id === state.selectedId) || null;
+  }
+
+  function renderCustomerLine() {
+    const c = currentCustomer();
+    const line = $('#selectedCustomerLine');
+    if (line) {
+      line.textContent = c
+        ? c.name + ' · ' + maskRrn(rrnOf(c) || '') + ' · ' + (state.template ? state.template.insurer : '')
+        : '2단계에서 고객을 먼저 선택하세요.';
+    }
+  }
+
+  function prefillFromCustomer(c) {
+    if (!c) return;
+    if (!$('#fBank').value) $('#fBank').value = c.bank || '';
+    if (!$('#fHolder').value) $('#fHolder').value = c.holder || c.name || '';
+    if (!$('#fAccount').value) $('#fAccount').value = c.account || '';
+  }
+
+  /* ---------------- 고객 편집 ---------------- */
+  let editing = null;
+  function openCustomerModal(c) {
+    editing = c || null;
+    $('#custModalTitle').textContent = c ? '고객 수정' : '고객 등록';
+    $('#cName').value = c ? c.name : '';
+    $('#cPhone').value = c ? c.phone || '' : '';
+    $('#cRrn').value = c && isUnlocked() ? prettyRrn(rrnOf(c)) : '';
+    $('#cRrn').placeholder = c ? '변경할 때만 입력' : '800101-1234567';
+    $('#cAddress').value = c ? c.address || '' : '';
+    $('#cEmail').value = c ? c.email || '' : '';
+    $('#cCompany').value = c ? c.company || '' : '';
+    $('#cJob').value = c ? [c.dept, c.job].filter(Boolean).join(' / ') : '';
+    $('#cBank').value = c ? c.bank || '' : '';
+    $('#cHolder').value = c ? c.holder || '' : '';
+    $('#cAccount').value = c ? c.account || '' : '';
+    $('#custDelete').classList.toggle('hidden', !c);
+    $('#custError').textContent = '';
+    $('#customerModal').classList.remove('hidden');
+  }
+
+  async function saveCustomer() {
+    const name = $('#cName').value.trim();
+    const rrn = digitsOnly($('#cRrn').value);
+    if (!name) { $('#custError').textContent = '이름을 입력하세요.'; return; }
+    if (!editing && !isUnlocked()) { $('#custError').textContent = '주민번호 암호화를 위해 잠금 해제가 필요합니다.'; return; }
+    if (!editing && rrn.length !== 13) { $('#custError').textContent = '주민번호 13자리를 입력하세요.'; return; }
+    if (editing && rrn && rrn.length !== 13) { $('#custError').textContent = '주민번호는 13자리여야 합니다.'; return; }
+
+    const jobParts = $('#cJob').value.split('/').map((s) => s.trim());
+    const payload = {
+      id: editing ? editing.id : store.nextId(),
+      name: name,
+      phone: $('#cPhone').value.trim(),
+      address: $('#cAddress').value.trim(),
+      email: $('#cEmail').value.trim(),
+      company: $('#cCompany').value.trim(),
+      dept: jobParts[0] || '',
+      job: jobParts[1] || '',
+      bank: $('#cBank').value.trim(),
+      holder: $('#cHolder').value.trim(),
+      account: $('#cAccount').value.trim(),
+      updatedAt: new Date().toISOString()
+    };
+    if (rrn) payload.rrnEnc = crypt.enc(rrn, state.master);
+    else if (editing) payload.rrnEnc = editing.rrnEnc;
+
+    const idx = state.customers.findIndex((x) => x.id === payload.id);
+    if (idx >= 0) state.customers[idx] = Object.assign({}, state.customers[idx], payload);
+    else state.customers.unshift(payload);
+
+    if (api.enabled() && isUnlocked()) {
+      try { await api.post({ action: 'saveCustomer', customer: payload }); }
+      catch (e) { toast('서버 저장 실패 · 이 기기에 저장했습니다.'); }
+    }
+    store.saveCustomers();
+    $('#customerModal').classList.add('hidden');
+    renderCustomers();
+    toast(editing ? '수정했습니다.' : '고객을 등록했습니다.');
+  }
+
+  async function deleteCustomer() {
+    if (!editing) return;
+    if (!confirm('이 고객을 삭제할까요? 되돌릴 수 없습니다.')) return;
+    state.customers = state.customers.filter((c) => c.id !== editing.id);
+    if (state.selectedId === editing.id) state.selectedId = null;
+    if (api.enabled() && isUnlocked()) {
+      try { await api.post({ action: 'deleteCustomer', id: editing.id }); } catch (e) { /* local only */ }
+    }
+    store.saveCustomers();
+    $('#customerModal').classList.add('hidden');
+    renderCustomers();
+    toast('삭제했습니다.');
+  }
+
+  /* ---------------- 청구 입력 / 칩 ---------------- */
+  const CHIP_LABEL = {
+    질병: '질병', 상해: '상해', 교통사고: '교통사고',
+    최초: '최초 청구', 신규: '최초 청구', 추가: '동일사고 추가',
+    입원: '입원', 통원: '통원',
+    실손의료비: '실손의료비', 입원일당: '입원일당', 진단비: '진단비', 수술비: '수술비',
+    진단: '진단비', 사망: '사망', 장해: '후유장해', 후유장해: '후유장해', 비용: '비용', 기타: '기타'
+  };
+  const CHIP_GROUP = [
+    { key: 'accidentType', el: '#chipsAccidentType', single: true },
+    { key: 'claimKind', el: '#chipsClaimKind', single: true },
+    { key: 'treatType', el: '#chipsTreatType', single: true },
+    { key: 'claimCoverage', el: '#chipsCoverage', single: false }
+  ];
+
+  function renderChips() {
+    const checks = (state.template && state.template.checks) || {};
+    CHIP_GROUP.forEach((g) => {
+      const box = $(g.el);
+      if (!box) return;
+      const options = Object.keys(checks[g.key] || {});
+      const wrap = box.parentElement; // field-label 앞뒤 정리용
+      box.innerHTML = '';
+      if (!options.length) {
+        box.classList.add('hidden');
+        return;
+      }
+      box.classList.remove('hidden');
+      options.forEach((val) => {
+        const b = document.createElement('button');
+        b.className = 'chip' + (isSelected(g.key, val) ? ' on' : '');
+        b.textContent = CHIP_LABEL[val] || val;
+        b.dataset.value = val;
+        b.addEventListener('click', () => {
+          toggleChip(g.key, val, g.single);
+        });
+        box.appendChild(b);
+      });
+    });
+  }
+
+  function isSelected(group, val) {
+    const cur = state.claims[group];
+    return Array.isArray(cur) ? cur.indexOf(val) >= 0 : cur === val;
+  }
+  function toggleChip(group, val, single) {
+    if (single) state.claims[group] = state.claims[group] === val ? null : val;
+    else {
+      const arr = Array.isArray(state.claims[group]) ? state.claims[group].slice() : [];
+      const i = arr.indexOf(val);
+      if (i >= 0) arr.splice(i, 1); else arr.push(val);
+      state.claims[group] = arr;
+    }
+    renderChips();
+  }
+
+  /* ---------------- 서명 ---------------- */
+  const pad = {
+    canvas: null, ctx: null, drawing: false, dirty: false, last: null,
+    init() {
+      this.canvas = $('#signPad');
+      this.ctx = this.canvas.getContext('2d');
+      this.resize();
+      window.addEventListener('resize', () => this.resize());
+      const c = this.canvas;
+      const pos = (e) => {
+        const r = c.getBoundingClientRect();
+        return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) };
+      };
+      const start = (e) => {
+        e.preventDefault();
+        this.drawing = true;
+        this.last = pos(e);
+        $('#signHint').style.display = 'none';
+        this.ctx.beginPath();
+        this.ctx.moveTo(this.last.x, this.last.y);
+        this.ctx.lineTo(this.last.x + 0.1, this.last.y + 0.1);
+        this.ctx.stroke();
+        this.dirty = true;
+      };
+      const move = (e) => {
+        if (!this.drawing) return;
+        e.preventDefault();
+        const p = pos(e);
+        this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
+        this.ctx.lineCap = 'round';
+        this.ctx.lineJoin = 'round';
+        this.ctx.strokeStyle = '#12233a';
+        this.ctx.beginPath();
+        this.ctx.moveTo(this.last.x, this.last.y);
+        this.ctx.quadraticCurveTo(this.last.x, this.last.y, (this.last.x + p.x) / 2, (this.last.y + p.y) / 2);
+        this.ctx.lineTo(p.x, p.y);
+        this.ctx.stroke();
+        this.last = p;
+      };
+      const end = () => { this.drawing = false; this.last = null; if (this.dirty) this.commit(); };
+      c.addEventListener('pointerdown', start);
+      c.addEventListener('pointermove', move);
+      c.addEventListener('pointerup', end);
+      c.addEventListener('pointerleave', end);
+      c.addEventListener('pointercancel', end);
+    },
+    resize() {
+      const c = this.canvas;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const rect = c.getBoundingClientRect();
+      const data = c.width ? c.toDataURL() : null;
+      c.width = Math.floor(rect.width * dpr);
+      c.height = Math.floor(rect.height * dpr);
+      const ctx = this.ctx;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      if (data && this.dirty) {
+        const img = new Image();
+        img.onload = () => ctx.drawImage(img, 0, 0, c.width, c.height);
+        img.src = data;
+      }
+    },
+    clear() {
+      const c = this.canvas;
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.fillStyle = '#fff';
+      this.ctx.fillRect(0, 0, c.width, c.height);
+      this.dirty = false;
+      this.drawn = false;
+      state.signature = null;
+      $('#signHint').style.display = '';
+    },
+    /* 잉크 영역만 잘라 투명 PNG 로 */
+    commit() {
+      const c = this.canvas;
+      const ctx = this.ctx;
+      const w = c.width, h = c.height;
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+      let minX = w, minY = h, maxX = 0, maxY = 0, found = false;
+      for (let y = 0; y < h; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const i = (y * w + x) * 4;
+          // 흰 배경 대비 어두운 픽셀
+          if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) {
+            found = true;
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (!found) return;
+      const padPx = 8;
+      minX = Math.max(0, minX - padPx); minY = Math.max(0, minY - padPx);
+      maxX = Math.min(w, maxX + padPx); maxY = Math.min(h, maxY + padPx);
+      const cw = maxX - minX, chh = maxY - minY;
+      const out = document.createElement('canvas');
+      out.width = cw; out.height = chh;
+      const octx = out.getContext('2d');
+      octx.drawImage(c, minX, minY, cw, chh, 0, 0, cw, chh);
+      const id = octx.getImageData(0, 0, cw, chh);
+      const od = id.data;
+      for (let i = 0; i < od.length; i += 4) {
+        const v = (od[i] + od[i + 1] + od[i + 2]) / 3;
+        if (v > 235) { od[i + 3] = 0; }
+        else {
+          // 진하게
+          const k = Math.max(0, (v - 40) / 215);
+          od[i] = 18 * (1 - k) + od[i] * k * 0.2;
+          od[i + 1] = 26 * (1 - k) + od[i + 1] * k * 0.2;
+          od[i + 2] = 44 * (1 - k) + od[i + 2] * k * 0.2;
+          od[i + 3] = 255;
+        }
+      }
+      octx.putImageData(id, 0, 0);
+      state.signature = out.toDataURL('image/png');
+    },
+    typeName() {
+      const c = currentCustomer();
+      if (!c) { toast('고객을 먼저 선택하세요.'); return; }
+      const cv = this.canvas, ctx = this.ctx;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = '#12233a';
+      ctx.font = 'italic 600 ' + Math.floor(cv.height * 0.42) + 'px "Nanum Brush Script","Segoe Script",cursive';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.name, cv.width / 2, cv.height / 2);
+      $('#signHint').style.display = 'none';
+      this.dirty = true;
+      this.commit();
+      toast('이름으로 서명을 채웠습니다.');
+    }
+  };
+
+  /* ---------------- 첨부 ---------------- */
+  function addFiles(files) {
+    Array.from(files).forEach((f) => {
+      const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+      const isImg = /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name);
+      if (!isPdf && !isImg) { toast('이미지와 PDF만 첨부할 수 있습니다: ' + f.name); return; }
+      state.attachments.push({
+        id: 'a' + Math.random().toString(36).slice(2, 9),
+        file: f, name: f.name, size: f.size, kind: isPdf ? 'pdf' : 'image'
+      });
+    });
+    renderAttachments();
+  }
+  function renderAttachments() {
+    const box = $('#attachList');
+    box.innerHTML = '';
+    state.attachments.forEach((a, i) => {
+      const row = document.createElement('div');
+      row.className = 'attach-item';
+      const thumbId = 'th_' + a.id;
+      row.innerHTML =
+        '<div class="attach-thumb" id="' + thumbId + '">' + (a.kind === 'pdf' ? '📄' : '🖼') + '</div>' +
+        '<div class="attach-body">' +
+          '<div class="attach-name">' + (i + 1) + '. ' + esc(a.name) + '</div>' +
+          '<div class="attach-size">' + a.kind.toUpperCase() + ' · ' + fmtSize(a.size) + '</div>' +
+        '</div>' +
+        '<div class="attach-actions">' +
+          '<button class="mini-btn" data-act="up" title="위로">↑</button>' +
+          '<button class="mini-btn" data-act="down" title="아래로">↓</button>' +
+          '<button class="mini-btn" data-act="del" title="삭제">✕</button>' +
+        '</div>';
+      row.addEventListener('click', (ev) => {
+        const act = ev.target.closest('[data-act]');
+        if (!act) return;
+        const k = act.dataset.act;
+        const idx = state.attachments.indexOf(a);
+        if (k === 'up' && idx > 0) {
+          state.attachments.splice(idx - 1, 0, state.attachments.splice(idx, 1)[0]);
+        } else if (k === 'down' && idx < state.attachments.length - 1) {
+          state.attachments.splice(idx + 1, 0, state.attachments.splice(idx, 1)[0]);
+        } else if (k === 'del') {
+          state.attachments.splice(idx, 1);
+        }
+        renderAttachments();
+      });
+      box.appendChild(row);
+      if (a.kind === 'image') {
+        const url = URL.createObjectURL(a.file);
+        const img = document.createElement('img');
+        img.className = 'attach-thumb';
+        img.src = url;
+        const holder = row.querySelector('#' + thumbId);
+        if (holder) holder.replaceWith(img);
+      }
+    });
+  }
+
+  /* ---------------- PDF 생성 ---------------- */
+  function readFileBytes(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(new Uint8Array(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(file);
+    });
+  }
+
+  async function getFontBytes() {
+    if (state.fontBytes) return state.fontBytes;
+    const res = await fetch('assets/NanumGothic.ttf');
+    if (!res.ok) throw new Error('한글 폰트를 불러오지 못했습니다.');
+    state.fontBytes = new Uint8Array(await res.arrayBuffer());
+    return state.fontBytes;
+  }
+
+  function fitSize(font, text, size, maxWidth) {
+    if (!maxWidth) return size;
+    let s = size;
+    while (s > 4 && font.widthOfTextAtSize(text, s) > maxWidth) s -= 0.2;
+    return s;
+  }
+
+  function wrapText(font, text, size, maxWidth) {
+    const words = String(text).split(/\s+/);
+    const lines = [];
+    let cur = '';
+    words.forEach((w) => {
+      const next = cur ? cur + ' ' + w : w;
+      if (font.widthOfTextAtSize(next, size) <= maxWidth) cur = next;
+      else {
+        if (cur) lines.push(cur);
+        if (font.widthOfTextAtSize(w, size) > maxWidth) {
+          // 단어 하나가 폭을 넘으면 글자 단위로 자른다
+          let chunk = '';
+          Array.from(w).forEach((ch) => {
+            if (font.widthOfTextAtSize(chunk + ch, size) > maxWidth) { lines.push(chunk); chunk = ch; }
+            else chunk += ch;
+          });
+          cur = chunk;
+        } else cur = w;
+      }
+    });
+    if (cur) lines.push(cur);
+    return lines;
+  }
+
+  function splitDateTime(iso, time) {
+    const d = iso || todayISO();
+    const t = time || '';
+    return { y: d.slice(0, 4), m: d.slice(5, 7), d: d.slice(8, 10), h: t ? t.slice(0, 2) : '', mi: t ? t.slice(3, 5) : '' };
+  }
+
+  async function buildPdf() {
+    const tpl = state.template;
+    const cust = currentCustomer();
+    if (!tpl) throw new Error('보험사를 선택하세요.');
+    if (!cust) throw new Error('고객을 선택하세요.');
+    if (!isUnlocked()) throw new Error('잠금을 해제하세요.');
+
+    const rrn = digitsOnly(rrnOf(cust));
+    if (rrn.length !== 13) throw new Error('주민번호 13자리를 확인할 수 없습니다. 고객 정보를 확인하세요.');
+
+    const { PDFDocument, rgb } = PDFLib;
+    PDFLib.PDFDocument.registerFontkit(window.fontkit);
+
+    const tplBytes = await (await fetch(tpl.file)).arrayBuffer();
+    const doc = await PDFDocument.load(tplBytes);
+    const fontBytes = await getFontBytes();
+    const font = await doc.embedFont(fontBytes, { subset: true });
+    const page = doc.getPage(tpl.pageIndex);
+    const H = page.getHeight();
+    const ink = rgb(0.03, 0.06, 0.28);
+
+    const dateParts = splitDateTime($('#fAccidentDate').value, $('#fAccidentTime').value);
+    const writeDate = ($('#fWriteDate').value || todayISO()).split('-');
+    const incident = {
+      accidentDate: dateParts,
+      writeDate: writeDate,
+      detail: $('#fDetail').value.trim(),
+      diagnosis: $('#fDiagnosis').value.trim()
+    };
+
+    const values = {
+      name: cust.name,
+      rrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
+      phone: cust.phone || '',
+      address: cust.address || '',
+      email: cust.email || '',
+      company: cust.company || '',
+      dept: cust.dept || '',
+      job: cust.job || '',
+      contractorName: cust.name,
+      contractorRrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
+      contactName: cust.name,
+      diagnosis: incident.diagnosis,
+      hospital: $('#fHospital').value.trim(),
+      accidentPlace: $('#fPlace').value.trim(),
+      bank: $('#fBank').value.trim(),
+      account: $('#fAccount').value.trim(),
+      holder: $('#fHolder').value.trim() || cust.name,
+      signName: cust.name
+    };
+
+    // 현대해상 양식에는 진단명 칸이 없다 → 치료경위에 함께 기재
+    let detailText = incident.detail;
+    if (incident.diagnosis && !tpl.fields.diagnosis) {
+      detailText = '[진단명] ' + incident.diagnosis + (detailText ? ' · ' + detailText : '');
+    }
+
+    // 배경 덮기(안내문구 위에 기재하는 칸)
+    Object.keys(tpl.fields).forEach((k) => {
+      const f = tpl.fields[k];
+      if (f.cover) {
+        page.drawRectangle({
+          x: f.cover.x, y: H - f.cover.y - f.cover.h, width: f.cover.w, height: f.cover.h,
+          color: rgb(1, 1, 1)
+        });
+      }
+    });
+
+    // 필드 기재
+    for (const key of Object.keys(tpl.fields)) {
+      const f = tpl.fields[key];
+      if (key === 'signature') continue;
+
+      if (f.type === 'digits') {
+        const digits = rrn.split('');
+        (f.centers || []).slice(0, digits.length).forEach((cx, i) => {
+          const ch = digits[i];
+          const w = font.widthOfTextAtSize(ch, f.size);
+          page.drawText(ch, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+        });
+        continue;
+      }
+      if (key === 'accidentDate') {
+        const p = f.parts || {};
+        const put = (s, cx) => {
+          if (!s || cx == null) return;
+          const w = font.widthOfTextAtSize(s, f.size);
+          page.drawText(s, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+        };
+        put(dateParts.y.slice(2), p.year);
+        put(String(Number(dateParts.m)), p.month);
+        put(String(Number(dateParts.d)), p.day);
+        if (dateParts.h && p.hour != null) put(String(Number(dateParts.h)), p.hour);
+        if (dateParts.mi && p.minute != null) put(String(Number(dateParts.mi)), p.minute);
+        continue;
+      }
+      if (key === 'writeDate') {
+        const p = f.parts || {};
+        const put = (s, cx) => {
+          if (!s || cx == null) return;
+          const w = font.widthOfTextAtSize(s, f.size);
+          page.drawText(s, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+        };
+        put(writeDate[0], p.year);
+        put(String(Number(writeDate[1])), p.month);
+        put(String(Number(writeDate[2])), p.day);
+        continue;
+      }
+      if (key === 'detail') {
+        const size = f.size || 10;
+        const lines = wrapText(font, detailText || '', size, f.maxWidth || 400);
+        lines.slice(0, f.lines || 2).forEach((ln, i) => {
+          page.drawText(ln, { x: f.x, y: H - (f.y + i * (f.lineHeight || 11)), size, font, color: ink });
+        });
+        continue;
+      }
+
+      const val = values[key];
+      if (!val) continue;
+      let size = f.size || 10;
+      size = fitSize(font, val, size, f.maxWidth);
+      const x = f.x;
+      page.drawText(val, { x, y: H - f.y, size, font, color: ink });
+    }
+
+    // 체크 표시
+    const mark = rgb(0.75, 0.12, 0.05);
+    Object.keys(state.claims).forEach((group) => {
+      const set = state.claims[group];
+      const vals = Array.isArray(set) ? set : (set ? [set] : []);
+      const map = (tpl.checks || {})[group] || {};
+      vals.forEach((v) => {
+        const pos = map[v];
+        if (!pos) return;
+        page.drawText('V', { x: pos[0] + 1.4, y: H - pos[1], size: 11, font, color: mark });
+      });
+    });
+
+    // 서명
+    const sigField = tpl.fields.signature;
+    if (state.signature && sigField) {
+      const png = await doc.embedPng(state.signature);
+      const boxW = sigField.w, boxH = sigField.h;
+      const scale = Math.min(boxW / png.width, boxH / png.height);
+      const w = png.width * scale, h = png.height * scale;
+      page.drawImage(png, {
+        x: sigField.x + (boxW - w) / 2,
+        y: H - sigField.y - sigField.h + (boxH - h) / 2,
+        width: w, height: h
+      });
+    }
+
+    // 첨부 병합
+    const A4 = [doc.getPage(0).getWidth(), doc.getPage(0).getHeight()];
+    for (let i = 0; i < state.attachments.length; i++) {
+      const a = state.attachments[i];
+      const bytes = await readFileBytes(a.file);
+      if (a.kind === 'pdf') {
+        const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        const pages = await doc.copyPages(src, src.getPageIndices());
+        pages.forEach((p) => doc.addPage(p));
+      } else {
+        let img = null;
+        const isPng = /png$/i.test(a.file.type) || /\.png$/i.test(a.name);
+        try {
+          img = isPng ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+        } catch (e) {
+          // HEIC·WEBP 등: 캔버스로 JPEG 변환
+          const bmp = await createImageBitmap(a.file);
+          const cv = document.createElement('canvas');
+          cv.width = bmp.width; cv.height = bmp.height;
+          cv.getContext('2d').drawImage(bmp, 0, 0);
+          const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9));
+          img = await doc.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+        }
+        const pg = doc.addPage(A4);
+        const margin = 28;
+        const availW = A4[0] - margin * 2, availH = A4[1] - margin * 2 - 18;
+        const sc = Math.min(availW / img.width, availH / img.height);
+        const w = img.width * sc, h = img.height * sc;
+        pg.drawImage(img, { x: (A4[0] - w) / 2, y: (A4[1] - h) / 2 + 6, width: w, height: h });
+        pg.drawText('첨부 ' + (i + 1) + ' / ' + state.attachments.length + '  ·  ' + a.name,
+          { x: margin, y: 22, size: 7.5, font, color: rgb(0.45, 0.5, 0.56) });
+      }
+    }
+
+    const bytes = await doc.save();
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const baseName = '보험금청구서_' + tpl.insurer + '_' + cust.name + '_' + writeDate.join('') + '.pdf';
+    return { blob, name: safeFile(baseName), pages: doc.getPageCount(), bytes: bytes.length };
+  }
+
+  /* ---------------- 발행 ---------------- */
+  async function generate() {
+    const btn = $('#btnGenerate');
+    if (!state.template) { toast('보험사를 선택하세요.'); go(1); return; }
+    if (!currentCustomer()) { toast('고객을 선택하세요.'); go(2); return; }
+    if (!isUnlocked()) {
+      ensureUnlocked(generate);
+      return;
+    }
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '⏳ 만드는 중…';
+    try {
+      const out = await buildPdf();
+      state.pdfBlob = out.blob;
+      state.pdfName = out.name;
+      const url = URL.createObjectURL(out.blob);
+      $('#btnDownload').href = url;
+      $('#btnDownload').download = out.name;
+      $('#resultBox').classList.remove('hidden');
+      $('#resultTitle').textContent = '청구서가 완성되었습니다';
+      $('#resultMeta').textContent =
+        out.name + ' · ' + out.pages + '페이지 · ' + fmtSize(out.bytes);
+      $('#driveStatus').textContent = '';
+      state.result = out;
+      toast('청구서 PDF를 만들었습니다.');
+      $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (e) {
+      console.error(e);
+      toast('생성 실패: ' + (e.message || e));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  async function saveToDrive() {
+    if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
+    if (!api.enabled()) {
+      toast('설정에서 Apps Script URL을 먼저 입력하세요.');
+      return;
+    }
+    const btn = $('#btnDrive');
+    btn.disabled = true;
+    $('#driveStatus').textContent = '드라이브에 저장하는 중…';
+    try {
+      const buf = new Uint8Array(await state.pdfBlob.arrayBuffer());
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < buf.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+      }
+      const b64 = btoa(bin);
+      const cust = currentCustomer();
+      const res = await api.post({
+        action: 'saveClaim',
+        fileName: state.pdfName,
+        pdfBase64: b64,
+        insurer: state.template.insurer,
+        customerName: cust ? cust.name : '',
+        customerId: cust ? cust.id : '',
+        rrnEnc: cust ? cust.rrnEnc : '',
+        claim: {
+          accidentDate: $('#fAccidentDate').value,
+          coverage: state.claims.claimCoverage || [],
+          diagnosis: $('#fDiagnosis').value,
+          hospital: $('#fHospital').value
+        },
+        pageCount: state.result ? state.result.pages : 0
+      });
+      if (res && res.ok) {
+        $('#driveStatus').textContent = '✅ 드라이브 저장 완료 · ' + (res.folder || '보험금청구_PDF');
+        toast('드라이브에 저장했습니다.');
+        if (res.url) $('#driveStatus').innerHTML += ' · <a href="' + res.url + '" target="_blank" rel="noopener">열기</a>';
+      } else {
+        throw new Error((res && res.error) || '저장 실패');
+      }
+    } catch (e) {
+      console.error(e);
+      $('#driveStatus').textContent = '⚠️ ' + (e.message || '드라이브 저장에 실패했습니다.');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function sharePdf() {
+    if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
+    const file = new File([state.pdfBlob], state.pdfName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: state.pdfName });
+      } catch (e) { /* 사용자가 취소 */ }
+    } else {
+      toast('이 브라우저는 파일 공유를 지원하지 않습니다. 다운로드 후 모바일팩스로 보내세요.', 3200);
+    }
+  }
+
+  /* ---------------- 요약 ---------------- */
+  function renderSummary() {
+    const c = currentCustomer();
+    const t = state.template;
+    const cov = state.claims.claimCoverage;
+    const covText = (Array.isArray(cov) ? cov : (cov ? [cov] : [])).join(', ') || '—';
+    const rows = [
+      ['보험사', t ? t.insurer + ' · ' + t.title : '—'],
+      ['고객', c ? c.name + ' (' + maskRrn(isUnlocked() ? rrnOf(c) : '') + ')' : '—'],
+      ['사고일', ($('#fAccidentDate').value || '—') + ($('#fAccidentTime').value ? ' ' + $('#fAccidentTime').value : '')],
+      ['청구 담보', covText],
+      ['첨부', state.attachments.length ? state.attachments.length + '건' : '없음'],
+      ['서명', state.signature ? '등록됨' : '미등록']
+    ];
+    $('#summaryBox').innerHTML = rows.map((r) =>
+      '<div class="summary-row"><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join('');
+  }
+
+  /* ---------------- 내비게이션 ---------------- */
+  function go(step) {
+    state.step = Math.max(1, Math.min(6, step));
+    $$('.panel').forEach((p) => p.classList.toggle('active', Number(p.dataset.panel) === state.step));
+    $$('.step').forEach((s) => {
+      const n = Number(s.dataset.step);
+      s.classList.toggle('active', n === state.step);
+      s.classList.toggle('done', n < state.step);
+    });
+    $('#btnPrev').disabled = state.step === 1;
+    $('#btnNext').textContent = state.step === 6 ? '완료' : '다음';
+    if (state.step === 6) renderSummary();
+    if (state.step === 2) renderCustomers();
+    if (state.step === 4) { pad.resize(); }
+    updateNextState();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function updateNextState() {
+    const btn = $('#btnNext');
+    let ok = true;
+    if (state.step === 1) ok = !!state.template;
+    if (state.step === 2) ok = !!state.selectedId;
+    if (state.step === 6) ok = false; // 발행 버튼 사용
+    btn.disabled = !ok;
+    btn.textContent = state.step === 6 ? '처음으로' : '다음';
+  }
+
+  function next() {
+    if (state.step === 1 && !state.template) { toast('보험사를 선택하세요.'); return; }
+    if (state.step === 2 && !state.selectedId) { toast('고객을 선택하세요.'); return; }
+    if (state.step === 6) { go(1); return; }
+    if (state.step === 5 && !state.attachments.length) {
+      // 첨부 없이도 진행 가능(확인만)
+    }
+    go(state.step + 1);
+  }
+
+  /* ---------------- 설정 ---------------- */
+  async function openSettings() {
+    $('#sAppsUrl').value = state.settings.appsUrl || '';
+    $('#sMaster').value = '';
+    $('#settingsRepo').textContent = 'github.com/preceo/insurance-claim-app';
+    $('#settingsModal').classList.remove('hidden');
+  }
+  async function saveSettings() {
+    const url = $('#sAppsUrl').value.trim();
+    const newPass = $('#sMaster').value;
+    if (url && !/^https:\/\/script\.google\.com\//.test(url)) {
+      toast('Apps Script 웹앱 URL 형식이 아닙니다.');
+      return;
+    }
+    state.settings.appsUrl = url;
+    store.saveSettings();
+
+    if (newPass) {
+      if (!isUnlocked()) {
+        if (!verifyMaster(newPass)) { toast('기존 비밀번호가 아닙니다. 먼저 잠금을 해제하세요.'); return; }
+      } else if (newPass !== state.master) {
+        // 비밀번호 변경: 모든 주민번호를 새 키로 다시 암호화
+        const oldPass = state.master;
+        state.customers.forEach((c) => {
+          const plain = crypt.dec(c.rrnEnc, oldPass);
+          if (plain) c.rrnEnc = crypt.enc(plain, newPass);
+        });
+        store.saveCustomers();
+        state.master = newPass;
+        state.settings.canary = crypt.enc(CANARY_TEXT, newPass);
+        store.saveSettings();
+        toast('마스터 비밀번호를 변경하고 주민번호를 다시 암호화했습니다.');
+      }
+    }
+    $('#settingsModal').classList.add('hidden');
+    await syncFromServer();
+  }
+
+  async function syncFromServer() {
+    if (!api.enabled()) return;
+    try {
+      const res = await api.customers();
+      if (res && res.ok && Array.isArray(res.customers)) {
+        state.customers = res.customers.map((c) => Object.assign({}, c, { updatedAt: c.updatedAt || '' }));
+        store.saveCustomers();
+        renderCustomers();
+        $('#custSub').textContent = '구글 시트와 연결됨 · ' + state.customers.length + '명';
+        toast('구글 시트에서 고객 ' + state.customers.length + '명을 불러왔습니다.');
+      }
+    } catch (e) {
+      console.warn('server sync failed', e);
+      toast('구글 시트 연결 실패 · 이 기기 데이터로 동작합니다.');
+    }
+  }
+
+  function exportCustomers() {
+    const data = JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      note: '주민번호는 암호화된 상태(rrnEnc)로 내보냅니다.',
+      customers: state.customers
+    }, null, 2);
+    const blob = new Blob([data], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'claim-customers-' + todayISO() + '.json';
+    a.click();
+  }
+
+  /* ---------------- 초기화 ---------------- */
+  async function init() {
+    store.loadSettings();
+    store.loadCustomers();
+    seedSamples();
+    setLockIcon();
+    $('#fWriteDate').value = todayISO();
+    $('#fAccidentDate').value = todayISO();
+
+    try {
+      await loadTemplates();
+    } catch (e) {
+      toast('양식 정보를 불러오지 못했습니다.');
+      console.error(e);
+    }
+    renderInsurers();
+    renderChips();
+    renderCustomers();
+    renderCustomerLine();
+    pad.init();
+    go(1);
+
+    // 이벤트
+    $('#btnNext').addEventListener('click', next);
+    $('#btnPrev').addEventListener('click', () => go(state.step - 1));
+    $$('.step').forEach((s) => s.addEventListener('click', () => {
+      const n = Number(s.dataset.step);
+      if (n === 1 || state.template) go(n);
+      else toast('먼저 보험사를 선택하세요.');
+    }));
+    $('#btnUnlock').addEventListener('click', () => openUnlock());
+    $('#btnLock').addEventListener('click', () => {
+      if (isUnlocked()) {
+        state.master = null;
+        state.customers.forEach((c) => { c._reveal = false; });
+        setLockIcon(); renderCustomers(); toast('잠갔습니다.');
+      } else openUnlock();
+    });
+    $('#unlockOk').addEventListener('click', doUnlock);
+    $('#unlockCancel').addEventListener('click', () => $('#unlockModal').classList.add('hidden'));
+    $('#masterInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doUnlock(); });
+
+    $('#custSearch').addEventListener('input', renderCustomers);
+    $('#btnAddCustomer').addEventListener('click', () => {
+      if (!isUnlocked()) { openUnlock(() => openCustomerModal(null)); return; }
+      openCustomerModal(null);
+    });
+    $('#custSave').addEventListener('click', saveCustomer);
+    $('#custCancel').addEventListener('click', () => $('#customerModal').classList.add('hidden'));
+    $('#custDelete').addEventListener('click', deleteCustomer);
+
+    $('#btnSettings').addEventListener('click', openSettings);
+    $('#setCancel').addEventListener('click', () => $('#settingsModal').classList.add('hidden'));
+    $('#setSave').addEventListener('click', saveSettings);
+    $('#setExport').addEventListener('click', exportCustomers);
+
+    $('#btnSignClear').addEventListener('click', () => pad.clear());
+    $('#btnSignType').addEventListener('click', () => pad.typeName());
+
+    $('#fileInput').addEventListener('change', (e) => {
+      addFiles(e.target.files);
+      e.target.value = '';
+    });
+
+    $('#btnGenerate').addEventListener('click', generate);
+    $('#btnDrive').addEventListener('click', saveToDrive);
+    $('#btnShare').addEventListener('click', sharePdf);
+    $('#btnPreview').addEventListener('click', () => {
+      if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
+      const url = URL.createObjectURL(state.pdfBlob);
+      window.open(url, '_blank');
+    });
+
+    // 청구 입력 → 요약 갱신
+    ['#fAccidentDate', '#fAccidentTime', '#fDiagnosis', '#fHospital', '#fPlace', '#fDetail',
+      '#fBank', '#fAccount', '#fHolder', '#fWriteDate'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('change', () => { if (state.step === 6) renderSummary(); });
+    });
+
+    if (api.enabled()) syncFromServer();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+  window.__cm = state; // 디버그용
+})();
