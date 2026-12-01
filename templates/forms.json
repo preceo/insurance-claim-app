@@ -30,7 +30,7 @@
         "diagnosis":     { "x": 436.7, "y": 380.4, "size": 15, "maxWidth": 124 },
         "accidentPlace": { "x": 173.8, "y": 405.9, "size": 15, "maxWidth": 120 },
         "hospital":      { "x": 448.9, "y": 405.9, "size": 15, "maxWidth": 110 },
-        "detail":        { "x": 112.0, "y": 428.5, "size": 13, "maxWidth": 440, "lineHeight": 15.5, "lines": 2 },
+        "detail":        { "x": 101.0, "y": 419.0, "size": 10, "maxWidth": 462, "lineHeight": 11.5, "lines": 2 },
         "bank":          { "x": 373.1, "y": 561.0, "size": 16, "maxWidth": 78 },
         "account":       { "x": 179.7, "y": 560.0, "size": 16, "maxWidth": 190 },
         "holder":        { "x": 475.4, "y": 560.3, "size": 16, "maxWidth": 82 },
