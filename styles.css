@@ -100,8 +100,8 @@ html, body {
 .insurer-body { flex: 1; min-width: 0; }
 .insurer-body strong { display: block; font-size: 15px; }
 .insurer-body span { font-size: 12px; color: var(--muted); }
-.insurer-check { font-size: 18px; color: var(--accent); opacity: 0; }
-.insurer-card.selected .insurer-check { opacity: 1; }
+.insurer-check { font-size: 18px; color: var(--accent); visibility: hidden; }
+.insurer-card.selected .insurer-check { visibility: visible; }
 
 .note-box {
   margin-top: 20px; padding: 14px 16px; border-radius: 12px;
