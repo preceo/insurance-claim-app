@@ -507,9 +507,13 @@
         this.drawing = true;
         this.last = pos(e);
         $('#signHint').style.display = 'none';
+        this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
+        this.ctx.lineCap = 'round';
+        this.ctx.lineJoin = 'round';
+        this.ctx.strokeStyle = '#12233a';
         this.ctx.beginPath();
         this.ctx.moveTo(this.last.x, this.last.y);
-        this.ctx.lineTo(this.last.x + 0.1, this.last.y + 0.1);
+        this.ctx.lineTo(this.last.x + (e.pointerType === 'mouse' ? 0.1 : 1.6), this.last.y + 0.1);
         this.ctx.stroke();
         this.dirty = true;
       };
@@ -570,8 +574,8 @@
       const img = ctx.getImageData(0, 0, w, h);
       const d = img.data;
       let minX = w, minY = h, maxX = 0, maxY = 0, found = false;
-      for (let y = 0; y < h; y += 2) {
-        for (let x = 0; x < w; x += 2) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
           const i = (y * w + x) * 4;
           // 흰 배경 대비 어두운 픽셀
           if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) {
@@ -747,10 +751,10 @@
     if (rrn.length !== 13) throw new Error('주민번호 13자리를 확인할 수 없습니다. 고객 정보를 확인하세요.');
 
     const { PDFDocument, rgb } = PDFLib;
-    PDFLib.PDFDocument.registerFontkit(window.fontkit);
 
     const tplBytes = await (await fetch(tpl.file)).arrayBuffer();
     const doc = await PDFDocument.load(tplBytes);
+    doc.registerFontkit(window.fontkit);
     const fontBytes = await getFontBytes();
     const font = await doc.embedFont(fontBytes, { subset: true });
     const page = doc.getPage(tpl.pageIndex);
@@ -1030,7 +1034,7 @@
     const c = currentCustomer();
     const t = state.template;
     const cov = state.claims.claimCoverage;
-    const covText = (Array.isArray(cov) ? cov : (cov ? [cov] : [])).join(', ') || '—';
+    const covText = (Array.isArray(cov) ? cov : (cov ? [cov] : [])).map((v) => CHIP_LABEL[v] || v).join(', ') || '—';
     const rows = [
       ['보험사', t ? t.insurer + ' · ' + t.title : '—'],
       ['고객', c ? c.name + ' (' + maskRrn(isUnlocked() ? rrnOf(c) : '') + ')' : '—'],
@@ -1053,7 +1057,7 @@
       s.classList.toggle('done', n < state.step);
     });
     $('#btnPrev').disabled = state.step === 1;
-    $('#btnNext').textContent = state.step === 6 ? '완료' : '다음';
+    $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
     if (state.step === 2) renderCustomers();
     if (state.step === 4) { pad.resize(); }
@@ -1066,7 +1070,7 @@
     let ok = true;
     if (state.step === 1) ok = !!state.template;
     if (state.step === 2) ok = !!state.selectedId;
-    if (state.step === 6) ok = false; // 발행 버튼 사용
+    if (state.step === 6) ok = true;
     btn.disabled = !ok;
     btn.textContent = state.step === 6 ? '처음으로' : '다음';
   }
