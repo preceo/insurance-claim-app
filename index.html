@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 보험금 청구</title>
-<link rel="stylesheet" href="styles.css?v=1.0.4" />
+<link rel="stylesheet" href="styles.css?v=1.1.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -134,21 +134,69 @@
         <textarea id="fDetail" rows="3" placeholder="예: 11월 18일 오전 업무 중 복통과 속쓰림으로 응급실 진료 후 처방받음"></textarea>
       </label>
 
-      <span class="field-label">보험금 수령 계좌</span>
-      <div class="field-grid">
+      <span class="field-label">보상안내 받으실 분 <em>복수 선택 가능</em></span>
+      <div class="chips" id="chipsRecipient">
+        <button class="chip" data-value="contractor">보험계약자</button>
+        <button class="chip" data-value="insured">피보험자</button>
+        <button class="chip" data-value="other">기타</button>
+      </div>
+      <div id="recipientOther" class="field-grid hidden">
         <label class="field">
-          <span>은행</span>
-          <input type="text" id="fBank" placeholder="국민은행" />
+          <span>기타 성명</span>
+          <input type="text" id="fRecipientName" placeholder="예: 김혜민" />
         </label>
         <label class="field">
-          <span>예금주</span>
-          <input type="text" id="fHolder" placeholder="김민수" />
+          <span>피보험자와의 관계</span>
+          <input type="text" id="fRecipientRelation" placeholder="예: 배우자" />
         </label>
       </div>
-      <label class="field">
-        <span>계좌번호</span>
-        <input type="text" id="fAccount" inputmode="numeric" placeholder="012-3456-7891011" />
-      </label>
+
+      <div id="includeBox" class="opt-box">
+        <span class="field-label">1페이지 선택 기재 <em>필요한 항목만 체크</em></span>
+        <label class="opt-row">
+          <input type="checkbox" data-k="company" />
+          <span>회사명</span>
+          <input id="fCompany" class="opt-input" type="text" placeholder="프라임에셋" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="dept" />
+          <span>부서명</span>
+          <input id="fDept" class="opt-input" type="text" placeholder="감일지점" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="job" />
+          <span>하시는 일</span>
+          <input id="fJob" class="opt-input" type="text" placeholder="보험설계" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="address" />
+          <span>주소</span>
+          <input id="fAddress" class="opt-input" type="text" placeholder="성남시 분당구 …" disabled />
+        </label>
+        <p class="mini-note">체크하지 않은 항목은 청구서에 빈칸으로 남습니다.</p>
+      </div>
+
+      <span class="field-label">보험금 수령 계좌</span>
+      <div class="chips" id="chipsAccount">
+        <button class="chip" data-value="auto">자동이체계좌 요청</button>
+        <button class="chip" data-value="direct">계좌 직접 입력</button>
+      </div>
+      <div id="accountFields">
+        <div class="field-grid">
+          <label class="field">
+            <span>은행</span>
+            <input type="text" id="fBank" placeholder="국민은행" />
+          </label>
+          <label class="field">
+            <span>예금주</span>
+            <input type="text" id="fHolder" placeholder="김민수" />
+          </label>
+        </div>
+        <label class="field">
+          <span>계좌번호</span>
+          <input type="text" id="fAccount" inputmode="numeric" placeholder="012-3456-7891011" />
+        </label>
+      </div>
       <label class="field">
         <span>작성일</span>
         <input type="date" id="fWriteDate" />
@@ -166,6 +214,35 @@
       <div class="row-btns">
         <button id="btnSignClear" class="btn btn-ghost">지우기</button>
         <button id="btnSignType" class="btn btn-ghost">이름으로 대신</button>
+      </div>
+
+      <label class="switch-row">
+        <input type="checkbox" id="chkBeneficiarySame" checked />
+        <span>피보험자와 보험수익자가 동일 <em>수익자 칸에 같은 성명·서명이 찍힙니다</em></span>
+      </label>
+
+      <div id="beneficiaryBox" class="hidden">
+        <label class="field">
+          <span>보험수익자 성명</span>
+          <input type="text" id="fBeneficiaryName" placeholder="예: 김혜민" />
+        </label>
+        <div class="sign-wrap">
+          <canvas id="signPad2"></canvas>
+          <div id="signHint2" class="sign-hint">보험수익자 서명</div>
+        </div>
+        <div class="row-btns">
+          <button id="btnSign2Clear" class="btn btn-ghost">지우기</button>
+          <button id="btnSign2Type" class="btn btn-ghost">이름으로 대신</button>
+        </div>
+      </div>
+
+      <div id="consentBox" class="consent-box">
+        <label class="switch-row">
+          <input type="checkbox" id="chkConsentAll" checked />
+          <span>상세 동의서 전체 동의 <em>2~5페이지 '동의함' 칸</em></span>
+        </label>
+        <div class="chips" id="chipsConsent"></div>
+        <p class="mini-note" id="consentHint"></p>
       </div>
     </section>
 
@@ -281,7 +358,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.0.4 · 1단계 파일럿 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.1.0 · 1단계 파일럿 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -290,6 +367,6 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="app.js?v=1.0.4"></script>
+<script src="app.js?v=1.1.0"></script>
 </body>
 </html>

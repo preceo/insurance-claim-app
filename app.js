@@ -11,7 +11,7 @@
   const LS_CUSTOMERS = 'cm.customers.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.0.4';
+  const APP_VERSION = '1.1.0';
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -23,14 +23,22 @@
     customers: [],
     selectedId: null,
     master: null,          // 잠금 해제 시에만 메모리에 보관
-    settings: { appsUrl: '', canary: '', repo: 'preceq/insurance-claim-app' },
+    settings: { appsUrl: '', canary: '', repo: 'preceo/insurance-claim-app' },
     claims: {},            // 그룹별 선택값
-    signature: null,       // PNG dataURL
+    signature: null,       // PNG dataURL (피보험자)
+    signature2: null,      // PNG dataURL (보험수익자 별도 서명)
     attachments: [],
     pdfBlob: null,
     pdfName: '',
     fontBytes: null,
-    result: null
+    result: null,
+    opts: {                // 1페이지 기재 옵션
+      include: { company: false, dept: false, job: false, address: false },
+      recipient: ['contractor'],   // contractor | insured | other
+      accountMode: 'direct',       // auto | direct
+      beneficiarySame: true
+    },
+    consent: { all: true, groups: {} }   // 상세 동의서(2~5p) '동의함' 체크
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -179,12 +187,13 @@
     b.textContent = isUnlocked() ? '🔓' : '🔒';
     b.classList.toggle('on', isUnlocked());
   }
+  let unlockAfter = null;
   function openUnlock(after) {
     $('#masterInput').value = '';
     $('#masterError').textContent = '';
     $('#unlockModal').classList.remove('hidden');
     setTimeout(() => $('#masterInput').focus(), 120);
-    unlock._after = after || null;
+    unlockAfter = after || null;
   }
   function doUnlock() {
     const pass = $('#masterInput').value;
@@ -195,7 +204,7 @@
     setLockIcon();
     renderCustomers();
     toast('잠금이 해제되었습니다.');
-    const after = unlock._after; unlock._after = null;
+    const after = unlockAfter; unlockAfter = null;
     if (typeof after === 'function') after();
   }
   function ensureUnlocked(after) {
@@ -231,6 +240,7 @@
 
   function selectTemplate(t) {
     state.template = t;
+    initConsentForTemplate();
     renderInsurers();
     renderChips();
     renderCustomerLine();
@@ -346,6 +356,14 @@
     if (!$('#fBank').value) $('#fBank').value = c.bank || '';
     if (!$('#fHolder').value) $('#fHolder').value = c.holder || c.name || '';
     if (!$('#fAccount').value) $('#fAccount').value = c.account || '';
+    // 1페이지 선택 기재 항목: 값만 미리 넣어 두고, 체크한 항목만 PDF에 찍는다
+    const map = { fCompany: c.company, fDept: c.dept, fJob: c.job, fAddress: c.address };
+    Object.keys(map).forEach((id) => {
+      const el = $('#' + id);
+      if (el) el.value = map[id] || '';
+    });
+    const bn = $('#fBeneficiaryName');
+    if (bn && state.opts.beneficiarySame) bn.value = c.name || '';
   }
 
   /* ---------------- 고객 편집 ---------------- */
@@ -490,143 +508,158 @@
   }
 
   /* ---------------- 서명 ---------------- */
-  const pad = {
-    canvas: null, ctx: null, drawing: false, dirty: false, last: null,
-    init() {
-      this.canvas = $('#signPad');
-      this.ctx = this.canvas.getContext('2d');
-      this.resize();
-      window.addEventListener('resize', () => this.resize());
-      const c = this.canvas;
-      const pos = (e) => {
-        const r = c.getBoundingClientRect();
-        return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) };
-      };
-      const start = (e) => {
-        e.preventDefault();
-        this.drawing = true;
-        this.last = pos(e);
-        $('#signHint').style.display = 'none';
-        this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
-        this.ctx.lineCap = 'round';
-        this.ctx.lineJoin = 'round';
-        this.ctx.strokeStyle = '#12233a';
-        this.ctx.beginPath();
-        this.ctx.moveTo(this.last.x, this.last.y);
-        this.ctx.lineTo(this.last.x + (e.pointerType === 'mouse' ? 0.1 : 1.6), this.last.y + 0.1);
-        this.ctx.stroke();
-        this.dirty = true;
-      };
-      const move = (e) => {
-        if (!this.drawing) return;
-        e.preventDefault();
-        const p = pos(e);
-        this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
-        this.ctx.lineCap = 'round';
-        this.ctx.lineJoin = 'round';
-        this.ctx.strokeStyle = '#12233a';
-        this.ctx.beginPath();
-        this.ctx.moveTo(this.last.x, this.last.y);
-        this.ctx.quadraticCurveTo(this.last.x, this.last.y, (this.last.x + p.x) / 2, (this.last.y + p.y) / 2);
-        this.ctx.lineTo(p.x, p.y);
-        this.ctx.stroke();
-        this.last = p;
-      };
-      const end = () => { this.drawing = false; this.last = null; if (this.dirty) this.commit(); };
-      c.addEventListener('pointerdown', start);
-      c.addEventListener('pointermove', move);
-      c.addEventListener('pointerup', end);
-      c.addEventListener('pointerleave', end);
-      c.addEventListener('pointercancel', end);
-    },
-    resize() {
-      const c = this.canvas;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const rect = c.getBoundingClientRect();
-      const data = c.width ? c.toDataURL() : null;
-      c.width = Math.floor(rect.width * dpr);
-      c.height = Math.floor(rect.height * dpr);
-      const ctx = this.ctx;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, c.width, c.height);
-      if (data && this.dirty) {
-        const img = new Image();
-        img.onload = () => ctx.drawImage(img, 0, 0, c.width, c.height);
-        img.src = data;
-      }
-    },
-    clear() {
-      const c = this.canvas;
-      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx.fillStyle = '#fff';
-      this.ctx.fillRect(0, 0, c.width, c.height);
-      this.dirty = false;
-      this.drawn = false;
-      state.signature = null;
-      $('#signHint').style.display = '';
-    },
-    /* 잉크 영역만 잘라 투명 PNG 로 */
-    commit() {
-      const c = this.canvas;
-      const ctx = this.ctx;
-      const w = c.width, h = c.height;
-      const img = ctx.getImageData(0, 0, w, h);
-      const d = img.data;
-      let minX = w, minY = h, maxX = 0, maxY = 0, found = false;
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4;
-          // 흰 배경 대비 어두운 픽셀
-          if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) {
-            found = true;
-            if (x < minX) minX = x; if (x > maxX) maxX = x;
-            if (y < minY) minY = y; if (y > maxY) maxY = y;
+  function createPad(canvasSel, hintSel, key) {
+    return {
+      canvas: null, ctx: null, drawing: false, dirty: false, last: null, key: key,
+      init() {
+        this.canvas = $(canvasSel);
+        if (!this.canvas) return;
+        this.ctx = this.canvas.getContext('2d');
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+        const c = this.canvas;
+        const hint = $(hintSel);
+        const pos = (e) => {
+          const r = c.getBoundingClientRect();
+          return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) };
+        };
+        const start = (e) => {
+          if (!c.width) return;
+          e.preventDefault();
+          this.drawing = true;
+          this.last = pos(e);
+          if (hint) hint.style.display = 'none';
+          this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
+          this.ctx.lineCap = 'round';
+          this.ctx.lineJoin = 'round';
+          this.ctx.strokeStyle = '#12233a';
+          this.ctx.beginPath();
+          this.ctx.moveTo(this.last.x, this.last.y);
+          this.ctx.lineTo(this.last.x + (e.pointerType === 'mouse' ? 0.1 : 1.6), this.last.y + 0.1);
+          this.ctx.stroke();
+          this.dirty = true;
+        };
+        const move = (e) => {
+          if (!this.drawing) return;
+          e.preventDefault();
+          const p = pos(e);
+          this.ctx.lineWidth = 2.6 * (c.width / c.clientWidth);
+          this.ctx.lineCap = 'round';
+          this.ctx.lineJoin = 'round';
+          this.ctx.strokeStyle = '#12233a';
+          this.ctx.beginPath();
+          this.ctx.moveTo(this.last.x, this.last.y);
+          this.ctx.quadraticCurveTo(this.last.x, this.last.y, (this.last.x + p.x) / 2, (this.last.y + p.y) / 2);
+          this.ctx.lineTo(p.x, p.y);
+          this.ctx.stroke();
+          this.last = p;
+        };
+        const end = () => { this.drawing = false; this.last = null; if (this.dirty) this.commit(); };
+        c.addEventListener('pointerdown', start);
+        c.addEventListener('pointermove', move);
+        c.addEventListener('pointerup', end);
+        c.addEventListener('pointerleave', end);
+        c.addEventListener('pointercancel', end);
+      },
+      resize() {
+        const c = this.canvas;
+        if (!c) return;
+        const rect = c.getBoundingClientRect();
+        if (!rect.width) return;               // 숨겨진 상태(수익자 별도 서명)에서는 건너뜀
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const data = c.width ? c.toDataURL() : null;
+        c.width = Math.floor(rect.width * dpr);
+        c.height = Math.floor(rect.height * dpr);
+        const ctx = this.ctx;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        if (data && this.dirty) {
+          const img = new Image();
+          img.onload = () => ctx.drawImage(img, 0, 0, c.width, c.height);
+          img.src = data;
+        }
+      },
+      clear() {
+        const c = this.canvas;
+        if (!c) return;
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.fillStyle = '#fff';
+        this.ctx.fillRect(0, 0, c.width, c.height);
+        this.dirty = false;
+        state[this.key] = null;
+        const hint = $(hintSel);
+        if (hint) hint.style.display = '';
+      },
+      /* 잉크 영역만 잘라 투명 PNG 로 */
+      commit() {
+        const c = this.canvas;
+        const ctx = this.ctx;
+        const w = c.width, h = c.height;
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        let minX = w, minY = h, maxX = 0, maxY = 0, found = false;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            // 흰 배경 대비 어두운 픽셀
+            if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) {
+              found = true;
+              if (x < minX) minX = x; if (x > maxX) maxX = x;
+              if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
           }
         }
-      }
-      if (!found) return;
-      const padPx = 8;
-      minX = Math.max(0, minX - padPx); minY = Math.max(0, minY - padPx);
-      maxX = Math.min(w, maxX + padPx); maxY = Math.min(h, maxY + padPx);
-      const cw = maxX - minX, chh = maxY - minY;
-      const out = document.createElement('canvas');
-      out.width = cw; out.height = chh;
-      const octx = out.getContext('2d');
-      octx.drawImage(c, minX, minY, cw, chh, 0, 0, cw, chh);
-      const id = octx.getImageData(0, 0, cw, chh);
-      const od = id.data;
-      for (let i = 0; i < od.length; i += 4) {
-        const v = (od[i] + od[i + 1] + od[i + 2]) / 3;
-        if (v > 235) { od[i + 3] = 0; }
-        else {
-          // 진하게
-          const k = Math.max(0, (v - 40) / 215);
-          od[i] = 18 * (1 - k) + od[i] * k * 0.2;
-          od[i + 1] = 26 * (1 - k) + od[i + 1] * k * 0.2;
-          od[i + 2] = 44 * (1 - k) + od[i + 2] * k * 0.2;
-          od[i + 3] = 255;
+        if (!found) return;
+        const padPx = 8;
+        minX = Math.max(0, minX - padPx); minY = Math.max(0, minY - padPx);
+        maxX = Math.min(w, maxX + padPx); maxY = Math.min(h, maxY + padPx);
+        const cw = maxX - minX, chh = maxY - minY;
+        const out = document.createElement('canvas');
+        out.width = cw; out.height = chh;
+        const octx = out.getContext('2d');
+        octx.drawImage(c, minX, minY, cw, chh, 0, 0, cw, chh);
+        const id = octx.getImageData(0, 0, cw, chh);
+        const od = id.data;
+        for (let i = 0; i < od.length; i += 4) {
+          const v = (od[i] + od[i + 1] + od[i + 2]) / 3;
+          if (v > 235) { od[i + 3] = 0; }
+          else {
+            // 진하게
+            const k = Math.max(0, (v - 40) / 215);
+            od[i] = 18 * (1 - k) + od[i] * k * 0.2;
+            od[i + 1] = 26 * (1 - k) + od[i + 1] * k * 0.2;
+            od[i + 2] = 44 * (1 - k) + od[i + 2] * k * 0.2;
+            od[i + 3] = 255;
+          }
         }
+        octx.putImageData(id, 0, 0);
+        state[this.key] = out.toDataURL('image/png');
+      },
+      typeName() {
+        const cust = currentCustomer();
+        const typed = this.key === 'signature2'
+          ? (($('#fBeneficiaryName').value || '').trim() || (cust ? cust.name : ''))
+          : (cust ? cust.name : '');
+        if (!typed) { toast('고객을 먼저 선택하세요.'); return; }
+        const cv = this.canvas, ctx = this.ctx;
+        if (!cv.width) return;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.fillStyle = '#12233a';
+        ctx.font = 'italic 600 ' + Math.floor(cv.height * 0.42) + 'px "Nanum Brush Script","Segoe Script",cursive';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(typed, cv.width / 2, cv.height / 2);
+        const hint = $(hintSel);
+        if (hint) hint.style.display = 'none';
+        this.dirty = true;
+        this.commit();
+        toast('이름으로 서명을 채웠습니다.');
       }
-      octx.putImageData(id, 0, 0);
-      state.signature = out.toDataURL('image/png');
-    },
-    typeName() {
-      const c = currentCustomer();
-      if (!c) { toast('고객을 먼저 선택하세요.'); return; }
-      const cv = this.canvas, ctx = this.ctx;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
-      ctx.fillStyle = '#12233a';
-      ctx.font = 'italic 600 ' + Math.floor(cv.height * 0.42) + 'px "Nanum Brush Script","Segoe Script",cursive';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(c.name, cv.width / 2, cv.height / 2);
-      $('#signHint').style.display = 'none';
-      this.dirty = true;
-      this.commit();
-      toast('이름으로 서명을 채웠습니다.');
-    }
-  };
+    };
+  }
+  const pad = createPad('#signPad', '#signHint', 'signature');
+  const pad2 = createPad('#signPad2', '#signHint2', 'signature2');
 
   /* ---------------- 첨부 ---------------- */
   function addFiles(files) {
@@ -740,6 +773,25 @@
     return { y: d.slice(0, 4), m: d.slice(5, 7), d: d.slice(8, 10), h: t ? t.slice(0, 2) : '', mi: t ? t.slice(3, 5) : '' };
   }
 
+  function isSignKey(key) {
+    return key === 'signature' || key === 'signature5' ||
+           key === 'beneficiarySign' || key === 'beneficiarySign5';
+  }
+
+  async function drawSignatureImage(doc, field, dataUrl) {
+    if (!dataUrl || !field) return;
+    const page = doc.getPage(field.page == null ? 0 : field.page);
+    const png = await doc.embedPng(dataUrl);
+    const boxW = field.w, boxH = field.h;
+    const scale = Math.min(boxW / png.width, boxH / png.height);
+    const w = png.width * scale, h = png.height * scale;
+    page.drawImage(png, {
+      x: field.x + (boxW - w) / 2,
+      y: page.getHeight() - field.y - field.h + (boxH - h) / 2,
+      width: w, height: h
+    });
+  }
+
   async function buildPdf() {
     const tpl = state.template;
     const cust = currentCustomer();
@@ -758,9 +810,11 @@
     const fontBytes = await getFontBytes();
     // subset:true 는 NanumGothic 서브셋의 글리프 매핑이 깨져 한글이 뭉개지므로 전체 임베드(약 730KB)를 사용한다
     const font = await doc.embedFont(fontBytes, { subset: false });
-    const page = doc.getPage(tpl.pageIndex);
-    const H = page.getHeight();
     const ink = rgb(0.03, 0.06, 0.28);
+    const mark = rgb(0.75, 0.12, 0.05);
+    const pageAt = (f) => doc.getPage(f && f.page != null ? f.page : tpl.pageIndex);
+    const firstPage = doc.getPage(tpl.pageIndex);
+    const opt = state.opts;
 
     const dateParts = splitDateTime($('#fAccidentDate').value, $('#fAccidentTime').value);
     const writeDate = ($('#fWriteDate').value || todayISO()).split('-');
@@ -771,25 +825,37 @@
       diagnosis: $('#fDiagnosis').value.trim()
     };
 
+    const otherRecipient = (opt.recipient || []).indexOf('other') >= 0;
+    const beneficiaryName = opt.beneficiarySame
+      ? cust.name
+      : (($('#fBeneficiaryName').value || '').trim() || cust.name);
+    const beneficiarySig = opt.beneficiarySame ? state.signature : (state.signature2 || state.signature);
+    const autoAccount = opt.accountMode === 'auto';
+
     const values = {
       name: cust.name,
       rrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
       phone: cust.phone || '',
-      address: cust.address || '',
       email: cust.email || '',
-      company: cust.company || '',
-      dept: cust.dept || '',
-      job: cust.job || '',
+      company: $('#fCompany').value.trim(),
+      dept: $('#fDept').value.trim(),
+      job: $('#fJob').value.trim(),
+      address: $('#fAddress').value.trim(),
       contractorName: cust.name,
       contractorRrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
       contactName: cust.name,
+      recipientName: otherRecipient ? $('#fRecipientName').value.trim() : '',
+      recipientRelation: otherRecipient ? $('#fRecipientRelation').value.trim() : '',
       diagnosis: incident.diagnosis,
       hospital: $('#fHospital').value.trim(),
       accidentPlace: $('#fPlace').value.trim(),
-      bank: $('#fBank').value.trim(),
-      account: $('#fAccount').value.trim(),
-      holder: $('#fHolder').value.trim() || cust.name,
-      signName: cust.name
+      bank: autoAccount ? '' : $('#fBank').value.trim(),
+      account: autoAccount ? '' : $('#fAccount').value.trim(),
+      holder: autoAccount ? '' : ($('#fHolder').value.trim() || cust.name),
+      signName: cust.name,
+      signName5: cust.name,
+      beneficiaryName: beneficiaryName,
+      beneficiaryName5: beneficiaryName
     };
 
     // 현대해상 양식에는 진단명 칸이 없다 → 치료경위에 함께 기재
@@ -801,25 +867,30 @@
     // 배경 덮기(안내문구 위에 기재하는 칸)
     Object.keys(tpl.fields).forEach((k) => {
       const f = tpl.fields[k];
-      if (f.cover) {
-        page.drawRectangle({
-          x: f.cover.x, y: H - f.cover.y - f.cover.h, width: f.cover.w, height: f.cover.h,
-          color: rgb(1, 1, 1)
-        });
-      }
+      if (!f.cover) return;
+      const page = pageAt(f);
+      page.drawRectangle({
+        x: f.cover.x, y: page.getHeight() - f.cover.y - f.cover.h, width: f.cover.w, height: f.cover.h,
+        color: rgb(1, 1, 1)
+      });
     });
 
     // 필드 기재
     for (const key of Object.keys(tpl.fields)) {
       const f = tpl.fields[key];
-      if (key === 'signature') continue;
+      if (isSignKey(key)) continue;
+      // 부서명·하시는 일·주소·회사명은 선택한 경우에만 기재
+      if ((tpl.optionalFields || []).indexOf(key) >= 0 && !opt.include[key]) continue;
+
+      const page = pageAt(f);
+      const baseY = page.getHeight() - f.y;
 
       if (f.type === 'digits') {
         const digits = rrn.split('');
         (f.centers || []).slice(0, digits.length).forEach((cx, i) => {
           const ch = digits[i];
           const w = font.widthOfTextAtSize(ch, f.size);
-          page.drawText(ch, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+          page.drawText(ch, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
         });
         continue;
       }
@@ -828,7 +899,7 @@
         const put = (s, cx) => {
           if (!s || cx == null) return;
           const w = font.widthOfTextAtSize(s, f.size);
-          page.drawText(s, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+          page.drawText(s, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
         };
         put(dateParts.y.slice(2), p.year);
         put(String(Number(dateParts.m)), p.month);
@@ -837,14 +908,15 @@
         if (dateParts.mi && p.minute != null) put(String(Number(dateParts.mi)), p.minute);
         continue;
       }
-      if (key === 'writeDate') {
+      if (key === 'writeDate' || key === 'writeDate5') {
         const p = f.parts || {};
         const put = (s, cx) => {
           if (!s || cx == null) return;
           const w = font.widthOfTextAtSize(s, f.size);
-          page.drawText(s, { x: cx - w / 2, y: H - f.y, size: f.size, font, color: ink });
+          page.drawText(s, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
         };
-        put(writeDate[0], p.year);
+        // 5페이지 작성일은 양식에 '20'이 인쇄되어 있어 2자리 연도만 넣는다
+        put(f.yearDigits === 2 ? writeDate[0].slice(2) : writeDate[0], p.year);
         put(String(Number(writeDate[1])), p.month);
         put(String(Number(writeDate[2])), p.day);
         continue;
@@ -853,7 +925,7 @@
         const size = f.size || 10;
         const lines = wrapText(font, detailText || '', size, f.maxWidth || 400);
         lines.slice(0, f.lines || 2).forEach((ln, i) => {
-          page.drawText(ln, { x: f.x, y: H - (f.y + i * (f.lineHeight || 11)), size, font, color: ink });
+          page.drawText(ln, { x: f.x, y: page.getHeight() - (f.y + i * (f.lineHeight || 11)), size, font, color: ink });
         });
         continue;
       }
@@ -862,38 +934,61 @@
       if (!val) continue;
       let size = f.size || 10;
       size = fitSize(font, val, size, f.maxWidth);
-      const x = f.x;
-      page.drawText(val, { x, y: H - f.y, size, font, color: ink });
+      page.drawText(val, { x: f.x, y: baseY, size, font, color: ink });
     }
 
     // 체크 표시
-    const mark = rgb(0.75, 0.12, 0.05);
+    const pageMark = firstPage;
+    const drawCheck = (pos, size) => {
+      if (!pos) return;
+      pageMark.drawText('V', { x: pos[0], y: pageMark.getHeight() - pos[1], size: size || 11, font, color: mark });
+    };
     Object.keys(state.claims).forEach((group) => {
       const set = state.claims[group];
       const vals = Array.isArray(set) ? set : (set ? [set] : []);
       const map = (tpl.checks || {})[group] || {};
-      vals.forEach((v) => {
-        const pos = map[v];
-        if (!pos) return;
-        page.drawText('V', { x: pos[0] + 1.4, y: H - pos[1], size: 11, font, color: mark });
+      vals.forEach((v) => drawCheck(map[v], 11));
+    });
+
+    // 보상안내 받으실 분(보험계약자 / 피보험자 / 기타)
+    const RECIPIENT_LABEL = { contractor: '보험계약자', insured: '피보험자', other: '기타' };
+    (opt.recipient || []).forEach((k) => {
+      drawCheck(((tpl.checks || {}).recipient || {})[RECIPIENT_LABEL[k]], 11);
+    });
+
+    // 4. 보험금 받으실 계좌 — 자동이체계좌 요청을 고른 경우에만 체크
+    if (autoAccount) {
+      drawCheck(((tpl.checks || {}).accountType || {})['자동이체'], 11);
+    }
+
+    // 상세 동의서 '동의함' 체크 (2~5페이지)
+    (tpl.consentChecks || []).forEach((block) => {
+      if (!state.consent.all || state.consent.groups[block.group] === false) return;
+      const page = doc.getPage(block.page);
+      const size = block.size || 11;
+      block.boxes.forEach((box) => {
+        const cx = box[0], cy = box[1];
+        const w = font.widthOfTextAtSize('V', size);
+        page.drawText('V', {
+          x: cx - w / 2, y: page.getHeight() - cy - size * 0.35, size, font, color: mark
+        });
       });
     });
 
-    // 서명
-    const sigField = tpl.fields.signature;
-    if (state.signature && sigField) {
-      const png = await doc.embedPng(state.signature);
-      const boxW = sigField.w, boxH = sigField.h;
-      const scale = Math.min(boxW / png.width, boxH / png.height);
-      const w = png.width * scale, h = png.height * scale;
-      page.drawImage(png, {
-        x: sigField.x + (boxW - w) / 2,
-        y: H - sigField.y - sigField.h + (boxH - h) / 2,
-        width: w, height: h
-      });
+    // 서명 — 피보험자(1·5p), 보험수익자(1·5p)
+    await drawSignatureImage(doc, tpl.fields.signature, state.signature);
+    await drawSignatureImage(doc, tpl.fields.signature5, state.signature);
+    await drawSignatureImage(doc, tpl.fields.beneficiarySign, beneficiarySig);
+    await drawSignatureImage(doc, tpl.fields.beneficiarySign5, beneficiarySig);
+
+    // 양식 뒤쪽 안내·예시 페이지 제외 → 1~5페이지만 남긴다
+    if (Array.isArray(tpl.keepPages)) {
+      for (let i = doc.getPageCount() - 1; i >= 0; i--) {
+        if (tpl.keepPages.indexOf(i) < 0) doc.removePage(i);
+      }
     }
 
-    // 첨부 병합
+    // 첨부 병합 — 양식 마지막 페이지 바로 뒤
     const A4 = [doc.getPage(0).getWidth(), doc.getPage(0).getHeight()];
     for (let i = 0; i < state.attachments.length; i++) {
       const a = state.attachments[i];
@@ -1031,21 +1126,142 @@
   }
 
   /* ---------------- 요약 ---------------- */
+  const RECIPIENT_LABEL = { contractor: '보험계약자', insured: '피보험자', other: '기타' };
+  const INCLUDE_LABEL = { company: '회사명', dept: '부서명', job: '하시는 일', address: '주소' };
+
+  function consentMarkCount() {
+    return ((state.template && state.template.consentChecks) || [])
+      .filter((b) => state.consent.all && state.consent.groups[b.group] !== false)
+      .reduce((s, b) => s + b.boxes.length, 0);
+  }
+
   function renderSummary() {
     const c = currentCustomer();
     const t = state.template;
     const cov = state.claims.claimCoverage;
     const covText = (Array.isArray(cov) ? cov : (cov ? [cov] : [])).map((v) => CHIP_LABEL[v] || v).join(', ') || '—';
+    const recText = (state.opts.recipient || []).map((k) => RECIPIENT_LABEL[k]).join(', ') || '—';
+    const incKeys = Object.keys(state.opts.include).filter((k) => state.opts.include[k]);
+    const incText = (t && t.optionalFields && t.optionalFields.length)
+      ? (incKeys.length ? incKeys.map((k) => INCLUDE_LABEL[k]).join(', ') : '회사·부서·직업·주소 생략')
+      : '해당 없음';
+    const signText = state.signature
+      ? (state.opts.beneficiarySame ? '피보험자 = 수익자 (같은 서명)' : '피보험자 · 수익자 각각 서명')
+      : '미등록';
+    const markCount = consentMarkCount();
     const rows = [
       ['보험사', t ? t.insurer + ' · ' + t.title : '—'],
       ['고객', c ? c.name + ' (' + maskRrn(isUnlocked() ? rrnOf(c) : '') + ')' : '—'],
       ['사고일', ($('#fAccidentDate').value || '—') + ($('#fAccidentTime').value ? ' ' + $('#fAccidentTime').value : '')],
       ['청구 담보', covText],
+      ['보상안내 받으실 분', recText],
+      ['수령 계좌', state.opts.accountMode === 'auto' ? '자동이체계좌 요청' : '계좌 직접 입력'],
+      ['1페이지 기재', incText],
+      ['서명', signText],
+      ['상세 동의서', markCount ? '동의함 ' + markCount + '곳 체크' : '체크하지 않음'],
       ['첨부', state.attachments.length ? state.attachments.length + '건' : '없음'],
-      ['서명', state.signature ? '등록됨' : '미등록']
+      ['출력 구성', (t && t.keepPages ? t.keepPages.length + '페이지' : '—') +
+        (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')]
     ];
     $('#summaryBox').innerHTML = rows.map((r) =>
       '<div class="summary-row"><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join('');
+  }
+
+  /* ---------------- 1페이지 기재 옵션 / 동의서 ---------------- */
+  function initConsentForTemplate() {
+    state.consent = { all: true, groups: {} };
+    ((state.template && state.template.consentChecks) || []).forEach((b) => {
+      state.consent.groups[b.group] = true;
+    });
+    renderConsent();
+    const box = $('#includeBox');
+    if (box) box.classList.toggle('hidden', !(state.template && (state.template.optionalFields || []).length));
+  }
+
+  function renderConsent() {
+    const box = $('#chipsConsent');
+    const wrap = $('#consentBox');
+    const blocks = (state.template && state.template.consentChecks) || [];
+    if (!box || !wrap) return;
+    if (!blocks.length) { wrap.classList.add('hidden'); return; }
+    wrap.classList.remove('hidden');
+    box.innerHTML = '';
+    const seen = {};
+    blocks.forEach((b) => {
+      if (seen[b.group]) return;
+      seen[b.group] = true;
+      const btn = document.createElement('button');
+      btn.className = 'chip';
+      btn.dataset.group = b.group;
+      btn.textContent = b.label || b.group;
+      btn.addEventListener('click', () => {
+        const on = state.consent.groups[b.group] !== false;
+        state.consent.groups[b.group] = !on;
+        if (!on) state.consent.all = true;
+        syncConsentUI();
+      });
+      box.appendChild(btn);
+    });
+    syncConsentUI();
+  }
+
+  function syncConsentUI() {
+    const master = $('#chkConsentAll');
+    if (master) master.checked = !!state.consent.all;
+    $$('#chipsConsent .chip').forEach((c) => {
+      const g = c.dataset.group;
+      const on = state.consent.all && state.consent.groups[g] !== false;
+      c.classList.toggle('on', on);
+      c.classList.toggle('off', !on);
+      c.disabled = !state.consent.all;
+    });
+    const hint = $('#consentHint');
+    if (hint) hint.textContent = state.consent.all
+      ? '동의함 ' + consentMarkCount() + '곳에 V 표시가 찍힙니다.'
+      : '동의 체크 없이 발행합니다.';
+    if (state.step === 6 && $('#summaryBox')) renderSummary();
+  }
+
+  function renderRecipient() {
+    $$('#chipsRecipient .chip').forEach((b) => {
+      b.classList.toggle('on', (state.opts.recipient || []).indexOf(b.dataset.value) >= 0);
+    });
+    const other = (state.opts.recipient || []).indexOf('other') >= 0;
+    const box = $('#recipientOther');
+    if (box) box.classList.toggle('hidden', !other);
+  }
+
+  function toggleRecipient(v) {
+    const arr = (state.opts.recipient || []).slice();
+    const i = arr.indexOf(v);
+    if (i >= 0) arr.splice(i, 1); else arr.push(v);
+    state.opts.recipient = arr;
+    renderRecipient();
+    if (state.step === 6) renderSummary();
+  }
+
+  function setAccountMode(mode) {
+    state.opts.accountMode = mode;
+    $$('#chipsAccount .chip').forEach((b) => b.classList.toggle('on', b.dataset.value === mode));
+    const box = $('#accountFields');
+    if (box) box.classList.toggle('hidden', mode === 'auto');
+    if (state.step === 6) renderSummary();
+  }
+
+  function initOptionsUI() {
+    renderRecipient();
+    setAccountMode(state.opts.accountMode);
+    $$('#includeBox input[type=checkbox]').forEach((cb) => {
+      cb.checked = !!state.opts.include[cb.dataset.k];
+      const inp = $('#f' + cb.dataset.k.charAt(0).toUpperCase() + cb.dataset.k.slice(1));
+      if (inp) inp.disabled = !cb.checked;
+    });
+    const same = $('#chkBeneficiarySame');
+    if (same) same.checked = !!state.opts.beneficiarySame;
+    const bb = $('#beneficiaryBox');
+    if (bb) bb.classList.toggle('hidden', state.opts.beneficiarySame);
+    const ca = $('#chkConsentAll');
+    if (ca) ca.checked = !!state.consent.all;
   }
 
   /* ---------------- 내비게이션 ---------------- */
@@ -1061,7 +1277,7 @@
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
     if (state.step === 2) renderCustomers();
-    if (state.step === 4) { pad.resize(); }
+    if (state.step === 4) { pad.resize(); if (!state.opts.beneficiarySame) pad2.resize(); }
     updateNextState();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1173,7 +1389,10 @@
     renderChips();
     renderCustomers();
     renderCustomerLine();
+    initOptionsUI();
+    if (state.templates.length) initConsentForTemplate();
     pad.init();
+    pad2.init();
     go(1);
 
     // 이벤트
@@ -1212,6 +1431,39 @@
 
     $('#btnSignClear').addEventListener('click', () => pad.clear());
     $('#btnSignType').addEventListener('click', () => pad.typeName());
+    $('#btnSign2Clear').addEventListener('click', () => pad2.clear());
+    $('#btnSign2Type').addEventListener('click', () => pad2.typeName());
+
+    // 보험수익자 동일 토글
+    $('#chkBeneficiarySame').addEventListener('change', (e) => {
+      state.opts.beneficiarySame = e.target.checked;
+      $('#beneficiaryBox').classList.toggle('hidden', state.opts.beneficiarySame);
+      if (!state.opts.beneficiarySame) setTimeout(() => pad2.resize(), 60);
+      if (state.step === 6) renderSummary();
+    });
+    $('#fBeneficiaryName').addEventListener('input', () => { if (state.step === 6) renderSummary(); });
+
+    // 상세 동의서 전체 동의
+    $('#chkConsentAll').addEventListener('change', (e) => {
+      state.consent.all = e.target.checked;
+      syncConsentUI();
+    });
+
+    // 보상안내 받으실 분 / 계좌 방식 / 선택 기재 항목
+    $$('#chipsRecipient .chip').forEach((b) => b.addEventListener('click', () => toggleRecipient(b.dataset.value)));
+    $$('#chipsAccount .chip').forEach((b) => b.addEventListener('click', () => setAccountMode(b.dataset.value)));
+    $$('#includeBox input[type=checkbox]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        state.opts.include[cb.dataset.k] = cb.checked;
+        const inp = $('#f' + cb.dataset.k.charAt(0).toUpperCase() + cb.dataset.k.slice(1));
+        if (inp) inp.disabled = !cb.checked;
+        if (state.step === 6) renderSummary();
+      });
+    });
+    ['#fRecipientName', '#fRecipientRelation'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('input', () => { if (state.step === 6) renderSummary(); });
+    });
 
     $('#fileInput').addEventListener('change', (e) => {
       addFiles(e.target.files);
