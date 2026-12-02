@@ -11,7 +11,7 @@
   const LS_CUSTOMERS = 'cm.customers.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.0.4';
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
