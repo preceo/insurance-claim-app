@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 보험금 청구</title>
-<link rel="stylesheet" href="styles.css?v=1.1.0" />
+<link rel="stylesheet" href="styles.css?v=1.2.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -22,6 +22,7 @@
     </div>
     <div class="top-actions">
       <button id="btnLock" class="icon-btn" title="잠금 상태">🔒</button>
+      <button id="btnHistory" class="icon-btn" title="청구이력">📋</button>
       <button id="btnSettings" class="icon-btn" title="설정">⚙️</button>
     </div>
   </header>
@@ -60,14 +61,16 @@
       </div>
 
       <div class="search-wrap">
-        <input id="custSearch" type="search" placeholder="이름 · 연락처로 검색" autocomplete="off" />
+        <input id="custSearch" type="search" placeholder="이름 · 연락처 뒤 4자리로 검색" autocomplete="off" />
       </div>
+      <p class="list-count" id="custCount"></p>
 
       <div id="lockBanner" class="lock-banner">
         🔒 주민번호·고객정보를 보려면 마스터 비밀번호로 잠금을 해제하세요.
         <button id="btnUnlock" class="btn btn-sm btn-primary">잠금 해제</button>
       </div>
 
+      <p class="list-label" id="custListLabel">최근 청구한 고객</p>
       <div id="customerList" class="customer-list"></div>
     </section>
 
@@ -281,6 +284,7 @@
           <button id="btnPreview" class="btn btn-ghost">👁 미리보기</button>
         </div>
         <p id="driveStatus" class="mini-note"></p>
+        <p class="mini-note">발행한 청구는 상단 <b>📋 청구이력</b>에 자동으로 저장됩니다.</p>
       </div>
     </section>
 
@@ -338,10 +342,48 @@
   </div>
 </div>
 
+<!-- ===== 청구 이력 모달 ===== -->
+<div id="historyModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>📋 청구이력</h3>
+        <p class="modal-sub">이 내용으로 재청구하면 3단계 입력폼이 자동으로 채워집니다.</p>
+      </div>
+      <button id="histClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+
+    <div class="search-wrap">
+      <input id="histSearch" type="search" placeholder="고객 이름 · 연락처 뒤 4자리" autocomplete="off" />
+    </div>
+
+    <div id="histCustomerBar" class="hist-custbar hidden">
+      <span id="histCustomerName"></span>
+      <button id="histAllBtn" class="btn btn-sm btn-ghost">전체 이력</button>
+    </div>
+
+    <p class="list-count" id="histCount"></p>
+    <div id="historyList" class="hist-list"></div>
+    <p class="mini-note" id="histNote">발행한 청구는 이 기기에 자동 저장되고, 설정에 Apps Script URL이 연결되어 있으면 구글 시트 '청구내역'과 함께 불러옵니다.</p>
+  </div>
+</div>
+
 <!-- ===== 설정 모달 ===== -->
 <div id="settingsModal" class="modal hidden">
   <div class="modal-card wide">
     <h3>설정</h3>
+
+    <details class="guide" id="teamGuide">
+      <summary>👥 팀원 개별 설정 가이드 <em>내 시트 · 내 URL · 내 비번</em></summary>
+      <ol class="guide-steps">
+        <li><b>내 구글 시트 사본 만들기</b> — <a href="https://sheets.new" target="_blank" rel="noopener">새 스프레드시트</a>를 열고 이름을 <code>클레임메이트_내이름</code>으로 저장합니다.</li>
+        <li><b>Apps Script 붙여넣기</b> — 시트에서 [확장 프로그램] → [Apps Script] → <a id="guideScriptLink" href="https://github.com/preceo/insurance-claim-app/blob/main/apps_script.gs" target="_blank" rel="noopener">apps_script.gs</a> 전체를 복사해 붙여넣고 저장합니다.</li>
+        <li><b>웹앱으로 배포</b> — [배포] → [새 배포] → 유형 '웹 앱', 실행 '나', 액세스 '모든 사용자' → 나온 URL(<code>…/exec</code>)을 복사합니다.</li>
+        <li><b>내 설정 입력</b> — 아래 웹앱 URL 칸에 붙여넣고, 마스터 비밀번호를 <b>내 비밀번호</b>로 바꿔 저장합니다. (처음엔 체험용 1234로 잠금 해제 후 입력)</li>
+      </ol>
+      <p class="mini-note">팀원마다 시트·URL·비밀번호가 따로여서 서로의 고객은 보이지 않습니다. 기존 고객은 '고객DB 내보내기'로 받아 각자 시트에 옮길 수 있습니다.</p>
+    </details>
+
     <label class="field">
       <span>Google Apps Script 웹앱 URL</span>
       <input id="sAppsUrl" type="url" placeholder="https://script.google.com/macros/s/..../exec" />
@@ -358,7 +400,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.1.0 · 1단계 파일럿 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.2.0 · 1단계 파일럿 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -367,6 +409,6 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="app.js?v=1.1.0"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>

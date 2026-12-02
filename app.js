@@ -1,17 +1,21 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (1단계 파일럿)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.2)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage 또는 Google Apps Script(구글시트/드라이브)
+   - v1.2: 대량 고객 2단계 검색(최근 8명 + 검색 30건), 청구이력·재청구
    ============================================================ */
 (function () {
   'use strict';
 
   const LS_SETTINGS = 'cm.settings.v1';
   const LS_CUSTOMERS = 'cm.customers.v1';
+  const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
+  const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
+  const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -38,7 +42,10 @@
       accountMode: 'direct',       // auto | direct
       beneficiarySame: true
     },
-    consent: { all: true, groups: {} }   // 상세 동의서(2~5p) '동의함' 체크
+    consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
+    claimLog: [],          // 발행한 청구 이력(localStorage + 시트 동기화)
+    hist: { open: false, customerId: null, q: '' },
+    lastClaimId: null      // 방금 발행한 청구 (드라이브 저장 시 링크 연결)
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -110,6 +117,16 @@
     saveCustomers() {
       localStorage.setItem(LS_CUSTOMERS, JSON.stringify(state.customers));
     },
+    loadClaims() {
+      try {
+        const raw = localStorage.getItem(LS_CLAIMS);
+        state.claimLog = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(state.claimLog)) state.claimLog = [];
+      } catch (e) { state.claimLog = []; }
+    },
+    saveClaims() {
+      try { localStorage.setItem(LS_CLAIMS, JSON.stringify(state.claimLog.slice(0, 800))); } catch (e) { /* 용량 초과 무시 */ }
+    },
     nextId() {
       return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     }
@@ -177,7 +194,10 @@
       return res.json();
     },
     async ping() { return this.jsonp({ action: 'ping' }); },
-    async customers() { return this.jsonp({ action: 'customers' }); }
+    async customers() { return this.jsonp({ action: 'customers' }); },
+    async claims(limit, customerId) {
+      return this.jsonp({ action: 'claims', limit: limit || 200, customerId: customerId || '' });
+    }
   };
 
   /* ---------------- 잠금 ---------------- */
@@ -255,19 +275,64 @@
     return crypt.dec(cust.rrnEnc, state.master) || '';
   }
 
+  function matchCustomer(c, q, qd) {
+    const ql = String(q || '').toLowerCase();
+    const name = String(c.name || '').toLowerCase();
+    if (name.indexOf(ql) >= 0) return true;
+    if (name.replace(/\s/g, '').indexOf(ql.replace(/\s/g, '')) >= 0) return true;
+    if (qd) {
+      const phone = digitsOnly(c.phone);
+      if (phone && phone.indexOf(qd) >= 0) return true;
+    }
+    const hay = [c.phone, c.company, c.address, c.email].join(' ').toLowerCase();
+    return hay.indexOf(ql) >= 0;
+  }
+
   function renderCustomers() {
     const list = $('#customerList');
-    const q = ($('#custSearch').value || '').trim().toLowerCase();
-    const items = state.customers.filter((c) => {
-      if (!q) return true;
-      const hay = [c.name, c.phone, c.company, c.address].join(' ').toLowerCase();
-      return hay.indexOf(q) >= 0;
-    });
+    const q = ($('#custSearch').value || '').trim();
+    const qd = digitsOnly(q);
+    const total = state.customers.length;
+    const countEl = $('#custCount');
+    const labelEl = $('#custListLabel');
+    const mode = q ? 'search' : 'recent';
+    let items = [];
+    let matched = 0;
+
+    if (mode === 'recent') {
+      // 최근 청구한 고객 → 최근 등록 고객 순으로 최대 8명
+      const recents = recentCustomerIds()
+        .map((id) => state.customers.find((c) => c.id === id)).filter(Boolean)
+        .slice(0, RECENT_LIMIT);
+      const others = state.customers
+        .filter((c) => recents.indexOf(c) < 0)
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+        .slice(0, Math.max(0, RECENT_LIMIT - recents.length));
+      items = recents.concat(others);
+      const sel = currentCustomer();
+      if (sel && items.indexOf(sel) < 0) items.unshift(sel);
+    } else {
+      const hits = state.customers.filter((c) => matchCustomer(c, q, qd));
+      matched = hits.length;
+      items = hits.slice(0, SEARCH_LIMIT);
+    }
+
+    if (countEl) {
+      countEl.textContent = mode === 'recent'
+        ? '이름 또는 연락처 뒤 4자리로 검색하세요 · 총 ' + total + '명'
+        : '전체 고객 ' + total + '명 중 검색 결과 ' + matched + '건' +
+          (matched > SEARCH_LIMIT ? ' (상위 ' + SEARCH_LIMIT + '건 표시)' : '');
+    }
+    if (labelEl) labelEl.textContent = mode === 'recent' ? '최근 청구한 고객' : '검색 결과';
+
     $('#lockBanner').classList.toggle('hidden', isUnlocked());
     list.innerHTML = '';
     if (!items.length) {
       list.innerHTML = '<div class="empty-state">' +
-        (state.customers.length ? '검색 결과가 없습니다.' : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.') +
+        (mode === 'search'
+          ? '검색 결과가 없습니다.<br>이름 또는 연락처 뒤 4자리로 다시 검색하세요.'
+          : (total ? '아직 청구 이력이 없습니다.<br>＋ 새 고객으로 등록하거나 위에서 검색하세요.'
+                   : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.')) +
         '</div>';
       return;
     }
@@ -275,13 +340,14 @@
       const unlocked = isUnlocked();
       const full = rrnOf(c);
       const revealed = unlocked && c._reveal;
+      const last = mode === 'recent' ? latestClaimOf(c.id) : null;
       const card = document.createElement('div');
       card.className = 'customer-card' + (c.id === state.selectedId ? ' selected' : '');
       card.innerHTML =
         '<div class="cust-top">' +
           '<span class="cust-name">' + esc(c.name) + '</span>' +
           (c.sample ? '<span class="cust-badge">테스트</span>' : '') +
-          (c.id === state.selectedId ? '<span class="cust-badge" style="background:#e6f4f0;color:#0e7c66">선택됨</span>' : '') +
+          (c.id === state.selectedId ? '<span class="cust-badge picked">선택됨</span>' : '') +
           '<button class="cust-edit" data-act="edit" title="수정">✏️</button>' +
         '</div>' +
         '<div class="cust-rrn-row">' +
@@ -291,13 +357,19 @@
           '<button class="rrn-btn" data-act="copy" ' + (unlocked ? '' : 'disabled') + '>📋 복사</button>' +
         '</div>' +
         '<div class="cust-meta">' + esc([c.phone, c.company].filter(Boolean).join(' · ') || '—') + '</div>' +
-        '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
-          (c.id === state.selectedId ? '선택 완료' : '이 고객으로 청구') + '</button>';
+        (last ? '<div class="cust-last">최근 청구 ' + esc(fmtDay(last.at)) + ' · ' + esc(last.insurer || '') +
+          (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '') + '</div>' : '') +
+        '<div class="cust-actions">' +
+          '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
+            (c.id === state.selectedId ? '선택 완료' : '이 고객으로 청구') + '</button>' +
+          '<button class="btn btn-ghost btn-sm" data-act="hist">📋 이력</button>' +
+        '</div>';
       card.addEventListener('click', (ev) => {
         const act = ev.target.closest('[data-act]');
         if (!act) return;
         const a = act.dataset.act;
         if (a === 'edit') { openCustomerModal(c); return; }
+        if (a === 'hist') { openHistory(c.id); return; }
         if (a === 'reveal') {
           ensureUnlocked(() => { c._reveal = !c._reveal; renderCustomers(); });
           return;
@@ -364,6 +436,298 @@
     });
     const bn = $('#fBeneficiaryName');
     if (bn && state.opts.beneficiarySame) bn.value = c.name || '';
+  }
+
+  /* ---------------- 청구 이력 ---------------- */
+  function sortedClaims() {
+    return state.claimLog.slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  }
+  function fmtDay(iso) {
+    const s = String(iso || '');
+    if (!s) return '—';
+    const d = s.slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.replace(/-/g, '.') : d;
+  }
+  function latestClaimOf(customerId) {
+    return sortedClaims().find((c) => c.customerId === customerId) || null;
+  }
+  function claimCoverageText(cl) {
+    const cov = Array.isArray(cl.coverage) ? cl.coverage
+      : (cl.coverage ? String(cl.coverage).split(/\s*,\s*/) : []);
+    return cov.filter(Boolean).map((v) => CHIP_LABEL[v] || v).join(', ');
+  }
+  function claimKindText(cl) {
+    const v = cl.claimKind || '';
+    if (!v) return '';
+    if (v === '추가') return '동일사고 추가';
+    if (v === '최초' || v === '신규') return '최초 청구';
+    return v;
+  }
+  function recentCustomerIds() {
+    const seen = {};
+    const ids = [];
+    sortedClaims().forEach((cl) => {
+      if (!cl.customerId || seen[cl.customerId]) return;
+      if (!state.customers.some((c) => c.id === cl.customerId)) return;
+      seen[cl.customerId] = true;
+      ids.push(cl.customerId);
+    });
+    return ids;
+  }
+  function newClaimId() {
+    return 'cl' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function mergeClaim(local, remote) {
+    const out = Object.assign({}, local);
+    Object.keys(remote).forEach((k) => {
+      const v = remote[k];
+      if (v === '' || v === null || v === undefined) return;
+      if (Array.isArray(v) && !v.length) return;
+      out[k] = v;
+    });
+    return out;
+  }
+
+  /* 발행 직후 청구 이력 자동 저장 (localStorage + 연결 시 시트) */
+  function recordClaim(out) {
+    const tpl = state.template;
+    const cust = currentCustomer();
+    if (!tpl || !cust) return null;
+    const cov = state.claims.claimCoverage;
+    const rec = {
+      id: newClaimId(),
+      at: new Date().toISOString(),
+      insurerId: tpl.id,
+      insurer: tpl.insurer,
+      customerId: cust.id,
+      customerName: cust.name,
+      accidentDate: $('#fAccidentDate').value || '',
+      accidentTime: $('#fAccidentTime').value || '',
+      claimKind: state.claims.claimKind || '',
+      accidentType: state.claims.accidentType || '',
+      treatType: state.claims.treatType || '',
+      coverage: Array.isArray(cov) ? cov.slice() : (cov ? [cov] : []),
+      diagnosis: $('#fDiagnosis').value.trim(),
+      hospital: $('#fHospital').value.trim(),
+      place: $('#fPlace').value.trim(),
+      detail: $('#fDetail').value.trim(),
+      bank: $('#fBank').value.trim(),
+      holder: $('#fHolder').value.trim(),
+      account: $('#fAccount').value.trim(),
+      accountMode: state.opts.accountMode,
+      recipient: (state.opts.recipient || []).slice(),
+      recipientName: $('#fRecipientName').value.trim(),
+      recipientRelation: $('#fRecipientRelation').value.trim(),
+      include: Object.assign({}, state.opts.include),
+      beneficiarySame: !!state.opts.beneficiarySame,
+      beneficiaryName: (($('#fBeneficiaryName').value || '').trim() || cust.name),
+      fileName: out.name,
+      pageCount: out.pages,
+      pdfSize: out.bytes,
+      url: '',
+      status: '발행완료',
+      source: 'local'
+    };
+    state.lastClaimId = rec.id;
+    state.claimLog.unshift(rec);
+    store.saveClaims();
+    if (api.enabled()) {
+      api.post({ action: 'logClaim', claim: rec }).then((res) => {
+        if (res && res.ok) { rec.synced = true; store.saveClaims(); }
+      }).catch(() => { /* 오프라인 저장 유지 */ });
+    }
+    if (state.hist.open) renderHistory();
+    return rec;
+  }
+
+  function openHistory(customerId) {
+    state.hist.customerId = customerId || null;
+    state.hist.q = '';
+    state.hist.open = true;
+    const inp = $('#histSearch');
+    if (inp) inp.value = '';
+    $('#historyModal').classList.remove('hidden');
+    renderHistory();
+    if (api.enabled()) syncClaims();
+  }
+  function closeHistory() {
+    state.hist.open = false;
+    $('#historyModal').classList.add('hidden');
+  }
+
+  async function syncClaims() {
+    try {
+      const res = await api.claims(200);
+      if (!res || !res.ok || !Array.isArray(res.claims)) return;
+      res.claims.forEach((r) => {
+        if (r.coverage && !Array.isArray(r.coverage)) r.coverage = String(r.coverage).split(/\s*,\s*/);
+        const id = String(r.id || ('sheet-' + (r.fileName || 'row') + '-' + String(r.at || '') + '-' + (r.customerName || '')));
+        const i = state.claimLog.findIndex((x) => x.id === id);
+        if (i >= 0) state.claimLog[i] = mergeClaim(state.claimLog[i], Object.assign({ id }, r));
+        else state.claimLog.push(Object.assign({ id, source: 'sheet' }, r));
+      });
+      store.saveClaims();
+      renderHistory();
+      const note = $('#histNote');
+      if (note) note.textContent = '구글 시트 청구내역과 동기화됨 · 최근 ' + res.claims.length + '건 확인';
+    } catch (e) { /* 미설정·오프라인 */ }
+  }
+
+  function renderHistory() {
+    const box = $('#historyList');
+    if (!box) return;
+    const cust = state.hist.customerId
+      ? state.customers.find((c) => c.id === state.hist.customerId) : null;
+    const bar = $('#histCustomerBar');
+    let list = sortedClaims();
+
+    if (cust) {
+      bar.classList.remove('hidden');
+      $('#histCustomerName').textContent = cust.name + ' · ' + (cust.phone || '연락처 없음');
+      list = list.filter((cl) => cl.customerId === cust.id);
+    } else {
+      bar.classList.add('hidden');
+    }
+
+    const q = (state.hist.q || '').trim();
+    if (q) {
+      const ql = q.toLowerCase();
+      const qd = digitsOnly(q);
+      list = list.filter((cl) => {
+        if (String(cl.customerName || '').toLowerCase().indexOf(ql) >= 0) return true;
+        if (qd) {
+          const c = state.customers.find((x) => x.id === cl.customerId);
+          if (c && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
+        }
+        return false;
+      });
+    }
+
+    const count = $('#histCount');
+    if (count) {
+      count.textContent = (q || cust)
+        ? '청구 이력 ' + list.length + '건'
+        : '최근 청구 이력 ' + list.length + '건 · 총 고객 ' + state.customers.length + '명';
+    }
+
+    box.innerHTML = '';
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state">' + (state.claimLog.length
+        ? '해당 조건의 청구 이력이 없습니다.'
+        : '아직 청구 이력이 없습니다.<br>청구서를 발행하면 자동으로 쌓입니다.') + '</div>';
+      return;
+    }
+    list.slice(0, 100).forEach((cl) => {
+      const item = document.createElement('div');
+      item.className = 'hist-item';
+      const cov = claimCoverageText(cl);
+      const kind = claimKindText(cl);
+      const link = cl.url
+        ? '<a class="btn btn-sm btn-ghost" href="' + esc(cl.url) + '" target="_blank" rel="noopener">PDF 열기</a>'
+        : '<span class="hist-nolink">PDF 링크 없음</span>';
+      item.innerHTML =
+        '<div class="hist-top">' +
+          '<strong>' + esc(fmtDay(cl.at)) + '</strong>' +
+          '<span class="hist-ins">' + esc(cl.insurer || '보험사 미상') + '</span>' +
+          (kind ? '<span class="hist-badge">' + esc(kind) + '</span>' : '') +
+          (!cl.url ? '<span class="hist-badge local">이 기기</span>' : '') +
+        '</div>' +
+        '<div class="hist-cust">' + esc(cl.customerName || '고객 미상') + '</div>' +
+        '<div class="hist-diag">' + esc(cl.diagnosis || '진단명 없음') + '</div>' +
+        '<div class="hist-meta">' +
+          '사고일 ' + esc(fmtDay(cl.accidentDate)) +
+          (cov ? ' · ' + esc(cov) : '') +
+          (cl.hospital ? ' · ' + esc(cl.hospital) : '') +
+          (cl.pageCount ? ' · ' + esc(String(cl.pageCount)) + 'p' : '') +
+        '</div>' +
+        '<div class="hist-actions">' + link +
+          '<button class="btn btn-sm btn-primary" data-act="reclaim" data-id="' + esc(cl.id) + '">이 내용으로 재청구</button>' +
+        '</div>';
+      item.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-act="reclaim"]');
+        if (btn) reclaim(btn.dataset.id);
+      });
+      box.appendChild(item);
+    });
+  }
+
+  /* 기존 청구 내용을 3단계 입력폼에 자동으로 채우기 */
+  function reclaim(id) {
+    const rec = state.claimLog.find((c) => c.id === id);
+    if (!rec) { toast('청구 이력을 찾지 못했습니다.'); return; }
+    const cust = state.customers.find((c) => c.id === rec.customerId)
+      || state.customers.find((c) => c.name === rec.customerName);
+    if (!cust) { toast('고객 정보가 없습니다. 2단계에서 고객을 먼저 등록하세요.', 3000); return; }
+    const tpl = state.templates.find((t) => t.id === rec.insurerId)
+      || state.templates.find((t) => t.insurer === rec.insurer);
+    if (!tpl) { toast((rec.insurer || '해당') + ' 양식이 없습니다.'); return; }
+
+    state.template = tpl;
+    state.selectedId = cust.id;
+
+    const checks = tpl.checks || {};
+    const pickOne = (group, val) => (val && checks[group] && checks[group][val]) ? val : null;
+    const cov = (Array.isArray(rec.coverage) ? rec.coverage : String(rec.coverage || '').split(/\s*,\s*/))
+      .filter((v) => v && checks.claimCoverage && checks.claimCoverage[v]);
+    // 재청구는 같은 사고의 추가 청구가 기본
+    const nextKind = (checks.claimKind && checks.claimKind['추가']) ? '추가'
+      : (checks.claimKind ? Object.keys(checks.claimKind)[0] : null);
+    state.claims = {
+      accidentType: pickOne('accidentType', rec.accidentType),
+      claimKind: nextKind,
+      treatType: pickOne('treatType', rec.treatType),
+      claimCoverage: cov
+    };
+
+    prefillFromCustomer(cust);
+    $('#fAccidentDate').value = rec.accidentDate || todayISO();
+    $('#fAccidentTime').value = rec.accidentTime || '';
+    $('#fDiagnosis').value = rec.diagnosis || '';
+    $('#fHospital').value = rec.hospital || '';
+    $('#fPlace').value = rec.place || '';
+    $('#fDetail').value = rec.detail || '';
+    $('#fBank').value = rec.bank || cust.bank || '';
+    $('#fHolder').value = rec.holder || cust.holder || cust.name || '';
+    $('#fAccount').value = rec.account || cust.account || '';
+    $('#fWriteDate').value = todayISO();
+
+    state.opts.accountMode = rec.accountMode === 'auto' ? 'auto' : 'direct';
+    if (Array.isArray(rec.recipient) && rec.recipient.length) state.opts.recipient = rec.recipient.slice();
+    if (rec.include && typeof rec.include === 'object') {
+      const inc = { company: false, dept: false, job: false, address: false };
+      Object.keys(inc).forEach((k) => { inc[k] = !!rec.include[k]; });
+      state.opts.include = inc;
+    }
+    state.opts.beneficiarySame = rec.beneficiarySame !== false;
+    $('#chkBeneficiarySame').checked = state.opts.beneficiarySame;
+    $('#beneficiaryBox').classList.toggle('hidden', state.opts.beneficiarySame);
+    $('#fBeneficiaryName').value = rec.beneficiaryName || cust.name;
+    $('#fRecipientName').value = rec.recipientName || '';
+    $('#fRecipientRelation').value = rec.recipientRelation || '';
+
+    // 서명·첨부·발행 결과는 새로 받는다
+    state.signature = null;
+    state.signature2 = null;
+    state.attachments = [];
+    state.pdfBlob = null;
+    state.pdfName = '';
+    state.result = null;
+    state.lastClaimId = null;
+    pad.clear();
+    pad2.clear();
+    renderAttachments();
+    if ($('#resultBox')) $('#resultBox').classList.add('hidden');
+
+    renderInsurers();
+    renderChips();
+    renderCustomerLine();
+    initOptionsUI();
+    renderRecipient();
+    setAccountMode(state.opts.accountMode);
+    updateNextState();
+    closeHistory();
+    go(3);
+    toast('기존 청구 내용을 불러왔습니다. 날짜·영수증·서명만 새로 넣고 발행하세요.', 3400);
   }
 
   /* ---------------- 고객 편집 ---------------- */
@@ -1053,7 +1417,8 @@
         out.name + ' · ' + out.pages + '페이지 · ' + fmtSize(out.bytes);
       $('#driveStatus').textContent = '';
       state.result = out;
-      toast('청구서 PDF를 만들었습니다.');
+      recordClaim(out);
+      toast('청구서 PDF를 만들었습니다. 청구이력에 자동 저장했습니다.', 2600);
       $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (e) {
       console.error(e);
@@ -1082,23 +1447,42 @@
       }
       const b64 = btoa(bin);
       const cust = currentCustomer();
+      const rec = state.claimLog.find((c) => c.id === state.lastClaimId) || null;
       const res = await api.post({
         action: 'saveClaim',
+        claimId: rec ? rec.id : '',
         fileName: state.pdfName,
         pdfBase64: b64,
         insurer: state.template.insurer,
         customerName: cust ? cust.name : '',
         customerId: cust ? cust.id : '',
         rrnEnc: cust ? cust.rrnEnc : '',
-        claim: {
-          accidentDate: $('#fAccidentDate').value,
-          coverage: state.claims.claimCoverage || [],
-          diagnosis: $('#fDiagnosis').value,
-          hospital: $('#fHospital').value
-        },
+        claim: rec
+          ? Object.assign({}, rec, { fileName: state.pdfName, pageCount: state.result ? state.result.pages : 0 })
+          : {
+              accidentDate: $('#fAccidentDate').value,
+              accidentTime: $('#fAccidentTime').value,
+              coverage: state.claims.claimCoverage || [],
+              diagnosis: $('#fDiagnosis').value,
+              hospital: $('#fHospital').value,
+              place: $('#fPlace').value,
+              detail: $('#fDetail').value,
+              bank: $('#fBank').value,
+              holder: $('#fHolder').value,
+              account: $('#fAccount').value
+            },
         pageCount: state.result ? state.result.pages : 0
       });
       if (res && res.ok) {
+        if (rec) {
+          rec.url = res.url || '';
+          rec.status = '드라이브 저장';
+          rec.fileName = state.pdfName;
+          rec.source = 'sheet';
+          rec.fileUrlSync = true;
+          store.saveClaims();
+          if (state.hist.open) renderHistory();
+        }
         $('#driveStatus').textContent = '✅ 드라이브 저장 완료 · ' + (res.folder || '보험금청구_PDF');
         toast('드라이브에 저장했습니다.');
         if (res.url) $('#driveStatus').innerHTML += ' · <a href="' + res.url + '" target="_blank" rel="noopener">열기</a>';
@@ -1374,6 +1758,7 @@
   async function init() {
     store.loadSettings();
     store.loadCustomers();
+    store.loadClaims();
     seedSamples();
     setLockIcon();
     $('#fWriteDate').value = todayISO();
@@ -1416,6 +1801,16 @@
     $('#masterInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doUnlock(); });
 
     $('#custSearch').addEventListener('input', renderCustomers);
+    $('#btnHistory').addEventListener('click', () => openHistory(null));
+    $('#histClose').addEventListener('click', closeHistory);
+    $('#histSearch').addEventListener('input', (e) => {
+      state.hist.q = e.target.value || '';
+      renderHistory();
+    });
+    $('#histAllBtn').addEventListener('click', () => {
+      state.hist.customerId = null;
+      renderHistory();
+    });
     $('#btnAddCustomer').addEventListener('click', () => {
       if (!isUnlocked()) { openUnlock(() => openCustomerModal(null)); return; }
       openCustomerModal(null);
