@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.3.1';
+  const APP_VERSION = '1.3.2';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -1393,8 +1393,9 @@
     });
 
     // 서명 — 피보험자(1·5p), 보험수익자(1·5p)
+    // beneficiarySign·beneficiarySign5처럼 'signature' 대신 'Sign'으로 끝나는 키도 포함한다
     for (const k of Object.keys(tpl.fields)) {
-      if (k.indexOf('signature') < 0) continue;
+      if (!isSignKey(k)) continue;
       const sig = k.indexOf('beneficiary') === 0 ? beneficiarySig : state.signature;
       await drawSignatureImage(doc, tpl.fields[k], sig);
     }
