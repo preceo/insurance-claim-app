@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.3.1';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -1246,6 +1246,9 @@
       if (isSignKey(key)) continue;
       // 부서명·하시는 일·주소·회사명은 선택한 경우에만 기재
       if ((tpl.optionalFields || []).indexOf(key) >= 0 && !opt.include[key]) continue;
+      // 보상안내 받으실 분 휴대전화 — 보험계약자·피보험자를 고른 경우에만 기재
+      if (key === 'recipientPhone' &&
+        !(opt.recipient || []).some((r) => r === 'contractor' || r === 'insured')) continue;
 
       const page = pageAt(f);
       const baseY = page.getHeight() - f.y;
@@ -1306,7 +1309,7 @@
         if (dateParts.mi && p.minute != null) putDate(String(Number(dateParts.mi)), p.minute);
         continue;
       }
-      if (key === 'writeDate' || key === 'writeDate5') {
+      if (key === 'writeDate' || key === 'writeDate5' || key === 'writeDate1') {
         const p = f.parts || {};
         const putDate = (s, tgt) => {
           if (!s || tgt == null) return;
