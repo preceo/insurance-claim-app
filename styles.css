@@ -379,3 +379,26 @@ html, body {
   body { background: #e9edf2; }
   #app { box-shadow: 0 0 40px rgba(15,37,64,.08); background: var(--bg); }
 }
+
+/* ===== v1.3.0: 보험사 11곳 그리드 ===== */
+.insurer-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 720px) { .insurer-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.insurer-card { padding: 12px; gap: 10px; border-radius: 12px; }
+.insurer-logo { width: 36px; height: 36px; border-radius: 10px; font-size: 11px; }
+.insurer-body strong { font-size: 14px; line-height: 1.25; }
+.insurer-body span { display: block; font-size: 11px; color: var(--muted); margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.insurer-body .insurer-fax { display: block; font-size: 10.5px; color: #0e7c66; font-style: normal; margin-top: 4px; letter-spacing: .2px; }
+
+/* ===== v1.3.0: 청구 팩스번호 박스 ===== */
+.fax-box {
+  margin-top: 14px; padding: 14px 16px; border-radius: 14px;
+  background: #fff; border: 2px solid #0e7c66;
+}
+.fax-box.hidden { display: none; }
+.fax-head { font-size: 12px; font-weight: 700; color: #0e7c66; margin-bottom: 8px; }
+.fax-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.fax-line b { font-size: 15px; color: #12233a; }
+.fax-colon { color: #8a97a6; font-size: 14px; }
+.fax-number { font-size: 21px; font-weight: 800; letter-spacing: .6px; color: #12233a; margin-right: 8px; }
+.fax-line .btn { margin-left: auto; }

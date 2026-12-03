@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -250,8 +250,9 @@
       card.innerHTML =
         '<div class="insurer-logo" style="background:' + (t.accent || '#0e7c66') + '">' +
         (t.insurer || '').slice(0, 2) + '</div>' +
-        '<div class="insurer-body"><strong>' + t.insurer + '</strong>' +
-        '<span>' + t.title + ' · 공식 양식 ' + (t.pages || 1) + '페이지</span></div>' +
+        '<div class="insurer-body"><strong>' + esc(t.shortName || t.insurer) + '</strong>' +
+        '<span>' + esc(t.title || '') + '</span>' +
+        '<em class="insurer-fax">' + (t.fax ? '팩스 ' + esc(t.fax) : '팩스번호 확인 필요') + '</em></div>' +
         '<div class="insurer-check">✓</div>';
       card.addEventListener('click', () => selectTemplate(t));
       box.appendChild(card);
@@ -260,6 +261,7 @@
 
   function selectTemplate(t) {
     state.template = t;
+    if ($('#faxBox')) $('#faxBox').classList.add('hidden');
     initConsentForTemplate();
     renderInsurers();
     renderChips();
@@ -1138,8 +1140,7 @@
   }
 
   function isSignKey(key) {
-    return key === 'signature' || key === 'signature5' ||
-           key === 'beneficiarySign' || key === 'beneficiarySign5';
+    return key.indexOf('signature') >= 0 || /Sign\d*$/.test(key);
   }
 
   async function drawSignatureImage(doc, field, dataUrl) {
@@ -1249,40 +1250,81 @@
       const page = pageAt(f);
       const baseY = page.getHeight() - f.y;
 
+      // 한 글자씩 칸에 맞춰 기재 (주민번호 13칸 등)
       if (f.type === 'digits') {
-        const digits = rrn.split('');
-        (f.centers || []).slice(0, digits.length).forEach((cx, i) => {
-          const ch = digits[i];
+        const src = f.from === 'phone' ? digitsOnly(cust.phone) : rrn;
+        const centers = f.centers || [];
+        if (f.from === 'phone' && src.length !== centers.length) {
+          const fallback = cust.phone || '';
+          const sz = fitSize(font, fallback, f.size, f.fallbackMaxWidth);
+          page.drawText(fallback, { x: f.fallbackX || f.x || 0, y: baseY, size: sz, font, color: ink });
+          continue;
+        }
+        src.split('').slice(0, centers.length).forEach((ch, i) => {
           const w = font.widthOfTextAtSize(ch, f.size);
-          page.drawText(ch, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
+          page.drawText(ch, { x: centers[i] - w / 2, y: baseY, size: f.size, font, color: ink });
         });
+        continue;
+      }
+      // 인쇄된 '-' 표시를 피해 구간별로 나누어 기재 (전화번호 등)
+      if (f.type === 'seg') {
+        const isRrn = f.from === 'rrn';
+        const src = isRrn ? (rrn.slice(0, 6) + '-' + rrn.slice(6)) : (cust.phone || '');
+        const spans = f.spans || [];
+        const groups = isRrn ? [rrn.slice(0, 6), rrn.slice(6)] : String(src).split(/\D+/).filter(Boolean);
+        if (groups.length === spans.length) {
+          groups.forEach((g, i) => {
+            const [sx, ex] = spans[i];
+            const sz = fitSize(font, g, f.size, (ex - sx) - 1);
+            page.drawText(g, { x: (sx + ex) / 2 - font.widthOfTextAtSize(g, sz) / 2, y: baseY, size: sz, font, color: ink });
+          });
+        } else {
+          const sz = fitSize(font, src, f.size, spans.length ? spans[spans.length - 1][1] - spans[0][0] - 2 : f.maxWidth);
+          page.drawText(src, { x: spans.length ? spans[0][0] + 1 : (f.x || 0), y: baseY, size: sz, font, color: ink });
+        }
         continue;
       }
       if (key === 'accidentDate') {
         const p = f.parts || {};
-        const put = (s, cx) => {
-          if (!s || cx == null) return;
-          const w = font.widthOfTextAtSize(s, f.size);
-          page.drawText(s, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
+        const putDate = (s, tgt) => {
+          if (!s || tgt == null) return;
+          if (Array.isArray(tgt)) {
+            const v = String(s).padStart(tgt.length, '0');
+            v.split('').slice(0, tgt.length).forEach((ch, i) => {
+              const w = font.widthOfTextAtSize(ch, f.size);
+              page.drawText(ch, { x: tgt[i] - w / 2, y: baseY, size: f.size, font, color: ink });
+            });
+          } else {
+            const w = font.widthOfTextAtSize(s, f.size);
+            page.drawText(s, { x: f.align === 'right' ? tgt - w : tgt - w / 2, y: baseY, size: f.size, font, color: ink });
+          }
         };
-        put(dateParts.y.slice(2), p.year);
-        put(String(Number(dateParts.m)), p.month);
-        put(String(Number(dateParts.d)), p.day);
-        if (dateParts.h && p.hour != null) put(String(Number(dateParts.h)), p.hour);
-        if (dateParts.mi && p.minute != null) put(String(Number(dateParts.mi)), p.minute);
+        putDate(f.yearDigits === 2 ? dateParts.y.slice(2) : dateParts.y, p.year);
+        putDate(String(Number(dateParts.m)), p.month);
+        putDate(String(Number(dateParts.d)), p.day);
+        if (dateParts.h && p.hour != null) putDate(String(Number(dateParts.h)), p.hour);
+        if (dateParts.mi && p.minute != null) putDate(String(Number(dateParts.mi)), p.minute);
         continue;
       }
       if (key === 'writeDate' || key === 'writeDate5') {
         const p = f.parts || {};
-        const put = (s, cx) => {
-          if (!s || cx == null) return;
-          const w = font.widthOfTextAtSize(s, f.size);
-          page.drawText(s, { x: cx - w / 2, y: baseY, size: f.size, font, color: ink });
+        const putDate = (s, tgt) => {
+          if (!s || tgt == null) return;
+          if (Array.isArray(tgt)) {
+            const v = String(s).padStart(tgt.length, '0');
+            v.split('').slice(0, tgt.length).forEach((ch, i) => {
+              const w = font.widthOfTextAtSize(ch, f.size);
+              page.drawText(ch, { x: tgt[i] - w / 2, y: baseY, size: f.size, font, color: ink });
+            });
+          } else {
+            const w = font.widthOfTextAtSize(s, f.size);
+            page.drawText(s, { x: f.align === 'right' ? tgt - w : tgt - w / 2, y: baseY, size: f.size, font, color: ink });
+          }
         };
         // 5페이지 작성일은 양식에 '20'이 인쇄되어 있어 2자리 연도만 넣는다
-        put(f.yearDigits === 2 ? writeDate[0].slice(2) : writeDate[0], p.year);
-        put(String(Number(writeDate[1])), p.month);
-        put(String(Number(writeDate[2])), p.day);
+        putDate(f.yearDigits === 2 ? writeDate[0].slice(2) : writeDate[0], p.year);
+        putDate(String(Number(writeDate[1])), p.month);
+        putDate(String(Number(writeDate[2])), p.day);
         continue;
       }
       if (key === 'detail') {
@@ -1294,7 +1336,9 @@
         continue;
       }
 
-      const val = values[key];
+      let val = values[key];
+      if (val == null && key.indexOf('signName') === 0) val = cust.name;
+      if (val == null && key.indexOf('beneficiaryName') === 0) val = beneficiaryName;
       if (!val) continue;
       let size = f.size || 10;
       size = fitSize(font, val, size, f.maxWidth);
@@ -1305,24 +1349,30 @@
     const pageMark = firstPage;
     const drawCheck = (pos, size) => {
       if (!pos) return;
-      pageMark.drawText('V', { x: pos[0], y: pageMark.getHeight() - pos[1], size: size || 11, font, color: mark });
+      const sz = (Array.isArray(pos) && pos[2]) ? pos[2] : (size || tpl.checkSize || 11);
+      if (tpl.checkCenter) {
+        const vw = font.widthOfTextAtSize('V', sz);
+        pageMark.drawText('V', { x: pos[0] - vw / 2, y: pageMark.getHeight() - pos[1] - sz * 0.35, size: sz, font, color: mark });
+      } else {
+        pageMark.drawText('V', { x: pos[0], y: pageMark.getHeight() - pos[1], size: sz, font, color: mark });
+      }
     };
     Object.keys(state.claims).forEach((group) => {
       const set = state.claims[group];
       const vals = Array.isArray(set) ? set : (set ? [set] : []);
       const map = (tpl.checks || {})[group] || {};
-      vals.forEach((v) => drawCheck(map[v], 11));
+      vals.forEach((v) => drawCheck(map[v]));
     });
 
     // 보상안내 받으실 분(보험계약자 / 피보험자 / 기타)
     const RECIPIENT_LABEL = { contractor: '보험계약자', insured: '피보험자', other: '기타' };
     (opt.recipient || []).forEach((k) => {
-      drawCheck(((tpl.checks || {}).recipient || {})[RECIPIENT_LABEL[k]], 11);
+      drawCheck(((tpl.checks || {}).recipient || {})[RECIPIENT_LABEL[k]]);
     });
 
     // 4. 보험금 받으실 계좌 — 자동이체계좌 요청을 고른 경우에만 체크
     if (autoAccount) {
-      drawCheck(((tpl.checks || {}).accountType || {})['자동이체'], 11);
+      drawCheck(((tpl.checks || {}).accountType || {})['자동이체']);
     }
 
     // 상세 동의서 '동의함' 체크 (2~5페이지)
@@ -1340,10 +1390,11 @@
     });
 
     // 서명 — 피보험자(1·5p), 보험수익자(1·5p)
-    await drawSignatureImage(doc, tpl.fields.signature, state.signature);
-    await drawSignatureImage(doc, tpl.fields.signature5, state.signature);
-    await drawSignatureImage(doc, tpl.fields.beneficiarySign, beneficiarySig);
-    await drawSignatureImage(doc, tpl.fields.beneficiarySign5, beneficiarySig);
+    for (const k of Object.keys(tpl.fields)) {
+      if (k.indexOf('signature') < 0) continue;
+      const sig = k.indexOf('beneficiary') === 0 ? beneficiarySig : state.signature;
+      await drawSignatureImage(doc, tpl.fields[k], sig);
+    }
 
     // 양식 뒤쪽 안내·예시 페이지 제외 → 1~5페이지만 남긴다
     if (Array.isArray(tpl.keepPages)) {
@@ -1417,6 +1468,7 @@
         out.name + ' · ' + out.pages + '페이지 · ' + fmtSize(out.bytes);
       $('#driveStatus').textContent = '';
       state.result = out;
+      renderFaxBox();
       recordClaim(out);
       toast('청구서 PDF를 만들었습니다. 청구이력에 자동 저장했습니다.', 2600);
       $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1499,6 +1551,15 @@
 
   async function sharePdf() {
     if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
+    const fax = (state.template && state.template.fax) || '';
+    const faxName = (state.template && (state.template.shortName || state.template.insurer)) || '보험사';
+    // 공유 창을 띄우기 전에 팩스번호를 클립보드에 복사해 바로 붙여넣을 수 있게 한다
+    if (fax) {
+      const ok = await copyText(fax);
+      toast(ok
+        ? faxName + ' : ' + fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요'
+        : faxName + ' : ' + fax + ' — 복사가 안 되면 발행 화면의 번호를 직접 입력하세요', 4200);
+    }
     const file = new File([state.pdfBlob], state.pdfName, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
@@ -1507,6 +1568,56 @@
     } else {
       toast('이 브라우저는 파일 공유를 지원하지 않습니다. 다운로드 후 모바일팩스로 보내세요.', 3200);
     }
+  }
+
+  /* ---------------- 팩스번호 ---------------- */
+  function copyText(text) {
+    return new Promise((resolve) => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(text))
+          .then(() => resolve(true))
+          .catch(() => resolve(legacyCopy(text)));
+      } else {
+        resolve(legacyCopy(text));
+      }
+    });
+  }
+  function legacyCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = String(text);
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (e) { return false; }
+  }
+  function renderFaxBox() {
+    const box = $('#faxBox');
+    if (!box) return;
+    const t = state.template || {};
+    const name = t.shortName || t.insurer || '';
+    const fax = t.fax || '';
+    if (!fax) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    $('#faxInsurer').textContent = name;
+    $('#faxNumber').textContent = fax;
+    $('#faxNote').textContent = t.faxNote || '이 번호는 보험사 사정으로 바뀔 수 있습니다. 보내기 전 고객센터에서 확인하세요.';
+  }
+  async function copyFax() {
+    const t = state.template || {};
+    const fax = t.fax || '';
+    if (!fax) { toast('이 보험사의 팩스번호가 등록되어 있지 않습니다.'); return; }
+    const ok = await copyText(fax);
+    toast(ok ? (t.shortName || t.insurer) + ' : ' + fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요'
+             : '복사가 안 되면 화면의 번호를 직접 입력하세요', 3600);
   }
 
   /* ---------------- 요약 ---------------- */
@@ -1868,6 +1979,7 @@
     $('#btnGenerate').addEventListener('click', generate);
     $('#btnDrive').addEventListener('click', saveToDrive);
     $('#btnShare').addEventListener('click', sharePdf);
+    $('#btnFaxCopy').addEventListener('click', copyFax);
     $('#btnPreview').addEventListener('click', () => {
       if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
       const url = URL.createObjectURL(state.pdfBlob);
