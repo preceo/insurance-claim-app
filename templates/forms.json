@@ -225,6 +225,34 @@
      "y": 704.0,
      "w": 70.0,
      "h": 16.0
+    },
+    "contractorSignName": {
+     "x": 416.0,
+     "y": 709.4,
+     "size": 12,
+     "when": "separate"
+    },
+    "contractorSign": {
+     "x": 470.0,
+     "y": 699.0,
+     "w": 70.0,
+     "h": 20.0,
+     "when": "separate"
+    },
+    "contractorSignName5": {
+     "page": 4,
+     "x": 416.0,
+     "y": 694.8,
+     "size": 12,
+     "when": "separate"
+    },
+    "contractorSign5": {
+     "page": 4,
+     "x": 470.0,
+     "y": 686.0,
+     "w": 70.0,
+     "h": 16.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -409,7 +437,8 @@
     "accountType": [
      "자동이체"
     ]
-   }
+   },
+   "signerOnSeparate": "insured"
   },
   {
    "id": "kb",
@@ -489,11 +518,12 @@
       499.6,
       524.1,
       547.0
-     ]
+     ],
+     "from": "contractorRrn"
     },
     "recipientPhone": {
      "type": "digits",
-     "from": "phone",
+     "from": "recipientPhone",
      "size": 13,
      "y": 256.4,
      "centers": [
@@ -674,6 +704,14 @@
      "y": 558.0,
      "w": 58.0,
      "h": 38.0
+    },
+    "contractorSign1": {
+     "page": 3,
+     "x": 524.0,
+     "y": 550.0,
+     "w": 44.0,
+     "h": 24.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -851,7 +889,8 @@
      "자동이체"
     ]
    },
-   "checkCenter": true
+   "checkCenter": true,
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "hyundai",
@@ -939,7 +978,8 @@
       506.4,
       530.3,
       554.2
-     ]
+     ],
+     "from": "contractorRrn"
     },
     "email": {
      "x": 473.0,
@@ -1223,7 +1263,8 @@
     "accountType": [
      "자동이체"
     ]
-   }
+   },
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "samsung",
@@ -1296,7 +1337,7 @@
        397
       ]
      ],
-     "from": "rrn"
+     "from": "contractorRrn"
     },
     "job": {
      "x": 475,
@@ -1392,6 +1433,60 @@
      "y": 681,
      "w": 52,
      "h": 17
+    },
+    "contractorSignName": {
+     "x": 437,
+     "y": 681.0,
+     "size": 10,
+     "when": "separate"
+    },
+    "contractorSign": {
+     "x": 468,
+     "y": 667,
+     "w": 52,
+     "h": 17,
+     "when": "separate"
+    },
+    "insuredName5": {
+     "page": 4,
+     "x": 408.0,
+     "y": 404.5,
+     "size": 10.0
+    },
+    "signature5": {
+     "page": 4,
+     "x": 464.0,
+     "y": 390.5,
+     "w": 52.0,
+     "h": 15.0
+    },
+    "contractorName5": {
+     "page": 4,
+     "x": 408.0,
+     "y": 424.5,
+     "size": 10.0,
+     "when": "separate"
+    },
+    "contractorSign5": {
+     "page": 4,
+     "x": 464.0,
+     "y": 410.5,
+     "w": 52.0,
+     "h": 15.0,
+     "when": "separate"
+    },
+    "beneficiaryName5": {
+     "page": 4,
+     "x": 408.0,
+     "y": 444.5,
+     "size": 10.0
+    },
+    "beneficiarySign5": {
+     "page": 4,
+     "x": 464.0,
+     "y": 430.5,
+     "w": 52.0,
+     "h": 15.0
     }
    },
    "checks": {
@@ -1529,7 +1624,8 @@
     "주민번호는 양식에 칸이 없어 '-' 앞뒤 6자리·7자리로 나누어 기재합니다.",
     "사고유형 3곳, 청구유형 2곳, 청구담보 7곳 체크 좌표는 실측값입니다.",
     "1p 작성일·피보험자/보험수익자 성명·서명, 2~5p '동의함' 11곳 V 표시를 기재합니다."
-   ]
+   ],
+   "signerOnSeparate": "insured"
   },
   {
    "id": "meritz",
@@ -1615,11 +1711,12 @@
       495.0,
       519.0,
       543.0
-     ]
+     ],
+     "from": "contractorRrn"
     },
     "phone": {
      "type": "digits",
-     "from": "phone",
+     "from": "recipientPhone",
      "y": 216.5,
      "size": 9.5,
      "centers": [
@@ -1923,7 +2020,8 @@
     "사고유형 4곳(질병/상해/배상/재물 중 3곳 사용)·세부유형 7곳(치료형태+청구담보)·자동이체 체크 좌표는 실측값입니다.",
     "동의서(2)(3)(4) 하단 '동의함' 네모칸(□) 중심은 원본 PDF 실측값입니다(2p x=483.2 / 3·4p x=491.8).",
     "동의서 4페이지 하단 작성일자(년·월·일)·작성자 성명·서명 칸에 작성일·이름·서명을 기재합니다."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "hanwha",
@@ -2137,6 +2235,21 @@
      "y": 678,
      "w": 60,
      "h": 21
+    },
+    "contractorSign": {
+     "x": 460,
+     "y": 705.7,
+     "w": 60,
+     "h": 23,
+     "when": "separate"
+    },
+    "contractorSignC": {
+     "page": 2,
+     "x": 468.0,
+     "y": 701.0,
+     "w": 60.0,
+     "h": 21.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -2258,7 +2371,8 @@
     "성명·주민번호(13칸)·휴대전화(11칸)·계좌번호(14칸)·사고일(4-2-2칸)은 양식의 칸 중심에 한 글자씩 기재합니다.",
     "사고유형 6곳, 청구담보 7곳, 자동이체계좌 체크 좌표는 실측값입니다.",
     "2·3페이지 '동의함' 10곳에 V 표시하고, 3페이지 하단 작성일·보험금청구권자 성명·서명을 기재합니다."
-   ]
+   ],
+   "signerOnSeparate": "insured"
   },
   {
    "id": "heungkuk",
@@ -2514,7 +2628,8 @@
    ],
    "notes": [
     "1~4페이지(청구서 1p + 동의서 2~4p)만 출력, 5페이지 선택 동의서·6페이지 안내는 제외."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "nh",
@@ -2595,7 +2710,8 @@
       514.9,
       530.6,
       546.0
-     ]
+     ],
+     "from": "contractorRrn"
     },
     "phone": {
      "type": "digits",
@@ -2747,6 +2863,40 @@
      "y": 700,
      "w": 44,
      "h": 16
+    },
+    "contractorRelation": {
+     "x": 523.0,
+     "y": 598.4,
+     "size": 9.5,
+     "when": "separate"
+    },
+    "insuredNameH": {
+     "page": 4,
+     "x": 165.0,
+     "y": 688.0,
+     "size": 10.0
+    },
+    "signatureH": {
+     "page": 4,
+     "x": 172.0,
+     "y": 697.0,
+     "w": 150.0,
+     "h": 30.0
+    },
+    "contractorRelationH": {
+     "page": 4,
+     "x": 472.0,
+     "y": 688.0,
+     "size": 10.0,
+     "when": "separate"
+    },
+    "contractorSignH": {
+     "page": 4,
+     "x": 392.0,
+     "y": 697.0,
+     "w": 150.0,
+     "h": 30.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -2854,7 +3004,8 @@
     "주민번호(13칸)·휴대전화(11칸)·계좌번호(17칸)·사고일시 칸에 한 글자씩 기재합니다.",
     "사고유형 6곳 중 질병/상해/기타, 추가접수 체크 좌표를 실측해 넣었습니다.",
     "2~5페이지 '동의함' 체크 위치는 아직 확정하지 못해 표시하지 않습니다(다음 조정에서 보완)."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "hana",
@@ -2908,12 +3059,6 @@
      "y": 241.8,
      "size": 10,
      "maxWidth": 132
-    },
-    "phone": {
-     "x": 358,
-     "y": 241.8,
-     "size": 10,
-     "maxWidth": 180
     },
     "accidentDateText": {
      "x": 106,
@@ -2992,6 +3137,12 @@
       "w": 43,
       "h": 20
      }
+    },
+    "recipientPhone": {
+     "x": 358,
+     "y": 241.8,
+     "size": 10,
+     "maxWidth": 180
     }
    },
    "checks": {
@@ -3134,7 +3285,8 @@
    ],
    "notes": [
     "1~5페이지(청구서 1p + 동의서 2~5p)만 출력, 6페이지 지급절차 안내는 제외."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "lina",
@@ -3173,12 +3325,6 @@
      "y": 207.9,
      "size": 10,
      "maxWidth": 90
-    },
-    "phone": {
-     "x": 468,
-     "y": 207.4,
-     "size": 9,
-     "maxWidth": 95
     },
     "name": {
      "x": 150,
@@ -3292,6 +3438,25 @@
       "w": 49,
       "h": 14
      }
+    },
+    "signerPhone": {
+     "x": 468,
+     "y": 207.4,
+     "size": 9,
+     "maxWidth": 95
+    },
+    "insuredPhone": {
+     "x": 468.0,
+     "y": 231.6,
+     "size": 9.0
+    },
+    "contractorSignC": {
+     "page": 3,
+     "x": 487.0,
+     "y": 743.5,
+     "w": 40.0,
+     "h": 15.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -3434,7 +3599,8 @@
    ],
    "notes": [
     "4페이지 전체(청구서 1p + 동의서 2~4p)를 그대로 출력합니다."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   },
   {
    "id": "yebyeol",
@@ -3639,6 +3805,14 @@
       "w": 56,
       "h": 24
      }
+    },
+    "contractorSignC": {
+     "page": 4,
+     "x": 497.0,
+     "y": 740.0,
+     "w": 54.0,
+     "h": 23.0,
+     "when": "separate"
     }
    },
    "checks": {
@@ -3777,7 +3951,8 @@
    ],
    "notes": [
     "1~5페이지(청구서 1p + 동의서 2~5p)만 출력, 6페이지 안내는 제외."
-   ]
+   ],
+   "signerOnSeparate": "contractor"
   }
  ]
 }

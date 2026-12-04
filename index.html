@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.7.2" />
+<link rel="stylesheet" href="styles.css?v=1.8.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -85,6 +85,59 @@
 
       <p class="list-label" id="custListLabel">최근 청구한 고객</p>
       <div id="customerList" class="customer-list"></div>
+
+      <!-- 계약자 · 수익자 (본인 청구면 그대로 통과) -->
+      <div class="party-box" id="contractorBox">
+        <div class="party-head">
+          <span class="party-title">계약자 · 수익자 정보</span>
+          <span class="party-sub" id="contractorWho">고객을 먼저 선택하세요</span>
+        </div>
+
+        <div id="contractorSuggest" class="suggest-banner hidden">
+          <span class="suggest-text" id="contractorSuggestText"></span>
+          <button id="btnApplySuggest" class="btn btn-primary btn-sm" type="button">불러오기</button>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="chkContractorSame" checked />
+          <span>피보험자와 동일 <em id="contractorSameHint">본인 청구 — 계약자·수익자 칸에 피보험자 정보가 그대로 찍힙니다</em></span>
+        </label>
+
+        <div id="contractorFields" class="hidden">
+          <div class="field-grid">
+            <label class="field">
+              <span>계약자 성명</span>
+              <input id="fContractorName" type="text" placeholder="예: 김영희" />
+            </label>
+            <label class="field">
+              <span>피보험자와의 관계</span>
+              <select id="fContractorRelation">
+                <option value="">선택</option>
+                <option value="부모">부모</option>
+                <option value="배우자">배우자</option>
+                <option value="자녀">자녀</option>
+                <option value="기타">기타</option>
+              </select>
+            </label>
+          </div>
+          <label class="field hidden" id="contractorRelationEtcWrap">
+            <span>관계 직접 입력</span>
+            <input id="fContractorRelationEtc" type="text" placeholder="예: 조부모" />
+          </label>
+          <label class="field">
+            <span>계약자 주민등록번호</span>
+            <input id="fContractorRrn" type="text" inputmode="numeric" maxlength="14" placeholder="700101-2345678" />
+          </label>
+          <div class="row-btns">
+            <button id="btnPickContractor" class="btn btn-ghost btn-sm" type="button">☁️ 저장 고객에서 계약자 불러오기</button>
+          </div>
+          <label class="switch-row">
+            <input type="checkbox" id="chkContractorAccount" checked />
+            <span>수익자 계좌도 계약자 계좌 사용 <em>계약자를 불러올 때 계약자 은행·계좌를 수령 계좌로 채우고 예금주도 계약자로 맞춥니다</em></span>
+          </label>
+          <p class="mini-note" id="contractorNote"></p>
+        </div>
+      </div>
     </section>
 
     <!-- ===== 3. 청구 내용 ===== -->
@@ -222,7 +275,11 @@
     <!-- ===== 4. 서명 ===== -->
     <section class="panel" data-panel="4">
       <h2 class="panel-title">서명을 그려주세요</h2>
-      <p class="panel-sub">손가락 또는 마우스로 서명하면 청구서 서명란에 그대로 찍힙니다.</p>
+      <p class="panel-sub" id="signSub">손가락 또는 마우스로 서명하면 청구서 서명란에 그대로 찍힙니다.</p>
+
+      <div id="partyLine" class="party-line"></div>
+
+      <span class="field-label" id="signLabel1">피보험자 서명</span>
       <div class="sign-wrap">
         <canvas id="signPad"></canvas>
         <div id="signHint" class="sign-hint">여기에 서명</div>
@@ -232,24 +289,17 @@
         <button id="btnSignType" class="btn btn-ghost">이름으로 대신</button>
       </div>
 
-      <label class="switch-row">
-        <input type="checkbox" id="chkBeneficiarySame" checked />
-        <span>피보험자와 보험수익자가 동일 <em>수익자 칸에 같은 성명·서명이 찍힙니다</em></span>
-      </label>
-
       <div id="beneficiaryBox" class="hidden">
-        <label class="field">
-          <span>보험수익자 성명</span>
-          <input type="text" id="fBeneficiaryName" placeholder="예: 김혜민" />
-        </label>
+        <span class="field-label" id="signLabel2">계약자(법정대리인·수익자) 서명</span>
         <div class="sign-wrap">
           <canvas id="signPad2"></canvas>
-          <div id="signHint2" class="sign-hint">보험수익자 서명</div>
+          <div id="signHint2" class="sign-hint">계약자 서명</div>
         </div>
         <div class="row-btns">
           <button id="btnSign2Clear" class="btn btn-ghost">지우기</button>
           <button id="btnSign2Type" class="btn btn-ghost">이름으로 대신</button>
         </div>
+        <p class="mini-note">비워 두고 발행하면 계약자 이름으로 대신 채워 넣습니다. 피보험자가 미성년자면 위 피보험자 서명은 비워 두셔도 됩니다.</p>
       </div>
 
       <div id="consentBox" class="consent-box">
@@ -443,7 +493,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.7.2 · 손해보험 11개사 · 여러 보험사 동시 발행 · 구글 시트 연동 · 가장자리 자동 맞춤 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.8.0 · 손해보험 11개사 · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -573,7 +623,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.7.2"></script>
-<script src="app.js?v=1.7.2"></script>
+<script src="crop.js?v=1.8.0"></script>
+<script src="app.js?v=1.8.0"></script>
 </body>
 </html>

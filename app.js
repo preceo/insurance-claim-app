@@ -8,6 +8,7 @@
    - v1.7: 여러 보험사 동시 선택(토글) → 한 번의 입력·서명·첨부로 보험사별 PDF 발행
    - v1.7.1: 보험사별 카드에 다운로드·공유(모바일팩스)·시트 기록 저장·미리보기·팩스 복사 전체 메뉴
    - v1.7.2: 피클 미니앱 대응 — 브라우저 기본 확인창 대신 앱 내 확인창, 시트 연결을 api/sheet 중계로, 양식 PDF 내장본, 하단 안전 영역 여백
+   - v1.8.0: 계약자·수익자 분리 입력(2단계) · 직전 계약자 자동 추천 · 계약자 서명(4단계 2명분) · 계약자/피보험자/수익자 필드 분리 기입
    ============================================================ */
 (function () {
   'use strict';
@@ -15,9 +16,10 @@
   const LS_SETTINGS = 'cm.settings.v1';
   const LS_CUSTOMERS = 'cm.customers.v1';
   const LS_CLAIMS = 'cm.claims.v1';
+  const LS_CONTRACTORS = 'cm.contractors.v1';   // 피보험자별 직전 계약자 (v1.8)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.7.2';
+  const APP_VERSION = '1.8.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -46,15 +48,22 @@
       include: { company: false, dept: false, job: false, address: false },
       recipient: ['contractor'],   // contractor | insured | other
       accountMode: 'direct',       // auto | direct
-      beneficiarySame: true
+      contractorSame: true,        // 계약자·수익자 = 피보험자 (v1.8)
+      contractorAccount: true      // 수익자 계좌도 계약자 계좌 사용 (v1.8)
     },
+    contractor: {          // 분리 입력한 계약자 (메모리에만 보관)
+      name: '', rrn: '', relation: '', phone: '', bank: '', account: '', holder: ''
+    },
+    contractorMap: {},      // 피보험자키 → 직전 계약자 { name, rrnEnc, relation, bank, account, holder, at }
+    suggest: null,          // 지금 띄울 직전 계약자 추천 { name, rrn, relation, bank, account, holder, source }
+    contractorFor: null,    // 지금 계약자 입력이 묶인 피보험자 id
     consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
     claimLog: [],          // 발행한 청구 이력(localStorage)
     hist: { open: false, customerId: null, q: '' },
     lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
     sheet: {               // 구글 시트에서 불러온 데이터
       customers: [], history: [], view: 'customers',
-      loadedAt: '', online: null
+      loadedAt: '', online: null, historyAt: 0
     }
   };
 
@@ -181,6 +190,16 @@
     },
     saveClaims() {
       try { localStorage.setItem(LS_CLAIMS, JSON.stringify(state.claimLog.slice(0, 800))); } catch (e) { /* 용량 초과 무시 */ }
+    },
+    loadContractors() {
+      try {
+        const raw = localStorage.getItem(LS_CONTRACTORS);
+        const obj = raw ? JSON.parse(raw) : {};
+        state.contractorMap = (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+      } catch (e) { state.contractorMap = {}; }
+    },
+    saveContractors() {
+      try { localStorage.setItem(LS_CONTRACTORS, JSON.stringify(state.contractorMap)); } catch (e) { /* 무시 */ }
     },
     nextId() {
       return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -402,7 +421,7 @@
     if (!ok) return;
     state.settings.sheetUrl = '';
     store.saveSettings();
-    state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null };
+    state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null, historyAt: 0 };
     $('#shUrl').value = '';
     $('#shTestNote').textContent = '';
     updateSheetStatus();
@@ -483,13 +502,15 @@
     });
   }
 
-  /* ---------------- 시트 고객 불러오기 ---------------- */
+  /* ---------------- 시트/기기 고객 불러오기 ---------------- */
   let impMode = 'select';
   function openImportModal(mode) {
-    impMode = mode === 'fill' ? 'fill' : 'select';
+    impMode = (mode === 'fill' || mode === 'contractor') ? mode : 'select';
     $('#impSub').textContent = impMode === 'fill'
       ? '고객을 누르면 아래 입력칸에 이름·주민번호·전화번호·주소·직업·계좌가 채워집니다.'
-      : '이름 · 전화번호로 검색하고, 고객을 누르면 2단계 고객으로 불러옵니다.';
+      : impMode === 'contractor'
+        ? '계약자로 쓸 분을 고르면 성명·주민번호와 계좌가 계약자 칸에 채워집니다. (이 기기 고객 · 시트 고객)'
+        : '이름 · 전화번호로 검색하고, 고객을 누르면 2단계 고객으로 불러옵니다.';
     $('#impSearch').value = '';
     $('#importModal').classList.remove('hidden');
     renderImportList();
@@ -499,12 +520,73 @@
   }
   function closeImportModal() { $('#importModal').classList.add('hidden'); }
 
+  /* 계약자 후보 — 이 기기 고객(주민번호 복호화 가능) 먼저, 이어서 시트 고객 */
+  function contractorCandidates() {
+    const out = [];
+    const seen = {};
+    state.customers.forEach((c) => {
+      if (c.id === state.selectedId) return;            // 피보험자 본인은 계약자가 될 수 없다
+      const rrn = rrnOf(c);
+      const key = rrn ? ('r:' + digitsOnly(rrn)) : ('n:' + c.name);
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({
+        name: c.name, rrn: rrn, phone: c.phone || '', job: c.job || c.dept || '',
+        bank: c.bank || '', account: c.account || '', holder: c.holder || c.name,
+        where: '기기'
+      });
+    });
+    (state.sheet.customers || []).forEach((c) => {
+      if (c.id === state.selectedId || c.name === (currentCustomer() || {}).name) return;
+      const key = c.rrn ? ('r:' + digitsOnly(c.rrn)) : ('n:' + c.name);
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({
+        name: c.name, rrn: c.rrn || '', phone: c.phone || '', job: c.job || '',
+        bank: c.bank || '', account: c.account || '', holder: c.name, where: '시트'
+      });
+    });
+    return out;
+  }
+
   function renderImportList() {
     const box = $('#impList');
     if (!box) return;
     const q = ($('#impSearch').value || '').trim().toLowerCase();
     const qd = digitsOnly(q);
     box.innerHTML = '';
+
+    if (impMode === 'contractor') {
+      let list = contractorCandidates();
+      if (q) {
+        list = list.filter((c) => {
+          if (String(c.name).toLowerCase().indexOf(q) >= 0) return true;
+          if (qd && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
+          return false;
+        });
+      }
+      $('#impCount').textContent = q ? '검색 결과 ' + list.length + '건' : '저장된 고객 ' + list.length + '명';
+      if (!list.length) {
+        box.innerHTML = '<div class="empty-state">' + (q
+          ? '검색 결과가 없습니다.<br>성함 또는 전화번호로 다시 검색하세요.'
+          : '불러올 고객이 없습니다. 2단계에서 고객을 먼저 등록하거나, 계약자 칸에 직접 입력하세요.') + '</div>';
+        return;
+      }
+      list.slice(0, 60).forEach((c) => {
+        const item = document.createElement('button');
+        item.className = 'imp-item';
+        item.innerHTML =
+          '<div class="imp-body"><div class="imp-name">' + esc(c.name) +
+            '<span class="imp-badge">' + esc(c.where) + '</span>' +
+            (digitsOnly(c.rrn).length === 13 ? '' : '<span class="imp-badge warn">주민번호 없음</span>') + '</div>' +
+          '<div class="imp-meta">' + esc([c.phone, c.bank, c.account].filter(Boolean).join(' · ') || '—') + '</div></div>' +
+          '<span class="imp-go">계약자로 ›</span>';
+        item.addEventListener('click', () => chooseContractor(c));
+        box.appendChild(item);
+      });
+      return;
+    }
+
     if (!sheetConnected()) {
       $('#impCount').textContent = '';
       box.innerHTML = '<div class="empty-state">구글 시트가 연결되지 않았습니다.<br>☁️ 연동 설정에서 웹앱 URL을 먼저 저장하세요.</div>';
@@ -540,7 +622,30 @@
     });
   }
 
+  /* 저장 고객에서 계약자 정보 채우기 */
+  function chooseContractor(c) {
+    if (!c || !c.name) return;
+    state.opts.contractorSame = false;
+    state.contractor = {
+      name: c.name, rrn: c.rrn || '', relation: state.contractor.relation || '',
+      phone: c.phone || '', bank: c.bank || '', account: c.account || '', holder: c.holder || c.name
+    };
+    $('#chkContractorSame').checked = false;
+    $('#contractorFields').classList.remove('hidden');
+    if ($('#fContractorName')) $('#fContractorName').value = c.name;
+    if ($('#fContractorRrn')) $('#fContractorRrn').value = c.rrn ? prettyRrn(c.rrn) : '';
+    if ($('#chkContractorAccount')) $('#chkContractorAccount').checked = !!state.opts.contractorAccount;
+    applyContractorAccount();
+    renderContractorUI();
+    closeImportModal();
+    toast(c.name + ' 님을 계약자로 채웠습니다.' + (c.rrn ? '' : ' 주민번호는 직접 입력하세요.'), 3000);
+  }
+
   function chooseSheetCustomer(sc) {
+    if (impMode === 'contractor') {
+      chooseContractor({ name: sc.name, rrn: sc.rrn, phone: sc.phone, bank: sc.bank, account: sc.account, holder: sc.name });
+      return;
+    }
     if (impMode === 'fill') {
       fillCustomerForm(sc);
       closeImportModal();
@@ -572,6 +677,7 @@
     });
     const payload = {
       name: sc.name, phone: sc.phone, address: sc.address,
+      memo: sc.memo || '',
       email: '', company: '', dept: '', job: sc.job,
       bank: sc.bank, holder: sc.name, account: sc.account,
       fromSheet: true, updatedAt: new Date().toISOString()
@@ -631,6 +737,10 @@
     if (!cust) return null;
     const tpl = tplArg || state.template || {};
     const note = $('#sheetSaveNote');
+    // 계약자를 분리 입력했으면 청구이력 메모에 [계약자: 이름] 을 함께 남긴다 (열 구조는 그대로)
+    const cTag = state.opts.contractorSame === false ? contractorMemoTag(contractorData()) : '';
+    const userMemo = ($('#fSheetMemo') ? $('#fSheetMemo').value : '').trim();
+    const memo = [userMemo, cTag].filter(Boolean).join(' ').trim();
     const payload = {
       action: 'saveClaim',
       name: cust.name,
@@ -640,7 +750,7 @@
       job: cust.job || cust.dept || '',
       bank: ($('#fBank').value || '').trim() || cust.bank || '',
       account: ($('#fAccount').value || '').trim() || cust.account || '',
-      memo: ($('#fSheetMemo') ? $('#fSheetMemo').value : '').trim(),
+      memo: memo,
       insurers: [tpl.insurer].filter(Boolean),
       treatType: deriveTreatType(),
       accidentDate: $('#fAccidentDate').value || '',
@@ -1057,8 +1167,259 @@
       const el = $('#' + id);
       if (el) el.value = map[id] || '';
     });
-    const bn = $('#fBeneficiaryName');
-    if (bn && state.opts.beneficiarySame) bn.value = c.name || '';
+    // 다른 분으로 바뀌었으면 계약자 입력·서명을 비우고, 그 피보험자의 직전 계약자를 찾아 추천한다
+    if (state.contractorFor !== c.id) {
+      state.contractorFor = c.id;
+      state.opts.contractorSame = true;
+      state.contractor = { name: '', rrn: '', relation: '', phone: '', bank: '', account: '', holder: '' };
+      if ($('#fContractorName')) $('#fContractorName').value = '';
+      if ($('#fContractorRrn')) $('#fContractorRrn').value = '';
+      setContractorRelation('');
+      state.signature = null;
+      state.signature2 = null;
+      pad.clear();
+      pad2.clear();
+    }
+    renderContractorUI();
+    resolveContractorSuggestion(c);
+  }
+
+  /* ---------------- 계약자 · 수익자 (v1.8) ----------------
+     본인 청구(피보험자와 동일)면 지금까지와 똑같이 지나가고,
+     분리 입력을 고르면 계약자·수익자 정보를 따로 받아 계약자 칸에 찍는다. */
+  function contractorKey(cust) {
+    if (!cust) return '';
+    const d = digitsOnly(rrnOf(cust));                 // 잠금 해제 상태에서만 복호화된다
+    if (d.length === 13) return d;
+    return 'name:' + String(cust.name || '').trim();
+  }
+  function findContractorFor(cust) {
+    if (!cust) return null;
+    const k = contractorKey(cust);
+    if (k && state.contractorMap[k]) return Object.assign({ _key: k }, state.contractorMap[k]);
+    const kn = 'name:' + String(cust.name || '').trim();
+    if (state.contractorMap[kn]) return Object.assign({ _key: kn }, state.contractorMap[kn]);
+    return null;
+  }
+  function rememberContractor(cust) {
+    if (!cust || state.opts.contractorSame) return;
+    const d = contractorData();
+    if (!d.name) return;
+    const key = contractorKey(cust) || ('name:' + cust.name);
+    state.contractorMap[key] = {
+      name: d.name,
+      rrnEnc: (d.rrn.length === 13 && state.master) ? crypt.enc(d.rrn, state.master) : '',
+      relation: d.relation,
+      phone: d.phone || '', bank: d.bank || '', account: d.account || '', holder: d.holder || '',
+      insuredName: cust.name,
+      at: new Date().toISOString()
+    };
+    delete state.contractorMap['name:' + String(cust.name || '').trim()];
+    store.saveContractors();
+  }
+
+  const RE_CONTRACTOR_MEMO = /\[?\s*(?:보험)?계약자\s*[:：]\s*([^[\]()/;,\s]+)\s*(?:\(([^)]*)\))?\]?/;
+  function parseContractorMemo(memo) {
+    const m = String(memo || '').match(RE_CONTRACTOR_MEMO);
+    if (!m) return null;
+    return { name: (m[1] || '').trim(), relation: (m[2] || '').trim() };
+  }
+  function contractorMemoTag(c) {
+    if (!c || !c.name) return '';
+    return '[계약자: ' + c.name + (c.relation ? '(' + c.relation + ')' : '') + ']';
+  }
+
+  async function ensureSheetHistory() {
+    if (!sheetConnected()) return [];
+    if (state.sheet.historyAt && Date.now() - state.sheet.historyAt < 5 * 60 * 1000) return state.sheet.history || [];
+    const res = await api.history(60);
+    if (!res || !res.ok) throw new Error((res && res.error) || '응답 오류');
+    state.sheet.history = res.history || [];
+    state.sheet.historyAt = Date.now();
+    return state.sheet.history;
+  }
+
+  const SUGGEST_SOURCE = {
+    local: '이 기기에 저장된 직전 계약자',
+    memo: '고객 메모',
+    sheet: '구글 시트 청구이력'
+  };
+
+  /* 피보험자를 고르면 직전 계약자를 찾아 추천 배너를 띄운다 */
+  async function resolveContractorSuggestion(cust) {
+    state.suggest = null;
+    if (!cust) { renderContractorSuggest(); return null; }
+    let s = null;
+    const rec = findContractorFor(cust);
+    if (rec && rec.name && rec.name !== cust.name) {
+      s = {
+        name: rec.name, relation: rec.relation || '',
+        phone: rec.phone || '', bank: rec.bank || '', account: rec.account || '', holder: rec.holder || '',
+        rrn: (rec.rrnEnc && state.master) ? (crypt.dec(rec.rrnEnc, state.master) || '') : '',
+        source: 'local'
+      };
+    }
+    if (!s) {
+      const m = parseContractorMemo(cust.memo);
+      if (m && m.name && m.name !== cust.name) {
+        s = { name: m.name, relation: m.relation, phone: '', bank: '', account: '', holder: '', rrn: '', source: 'memo' };
+      }
+    }
+    if (!s && sheetConnected()) {
+      try {
+        const list = await ensureSheetHistory();
+        const want = String(cust.name || '').trim();
+        const hit = (list || []).find((h) => String(h.name || '').trim() === want && parseContractorMemo(h.memo));
+        if (hit) {
+          const m = parseContractorMemo(hit.memo);
+          if (m && m.name && m.name !== cust.name) {
+            s = { name: m.name, relation: m.relation, phone: '', bank: '', account: '', holder: '', rrn: '', source: 'sheet' };
+          }
+        }
+      } catch (e) { /* 시트를 못 읽으면 추천만 건너뛰다 */ }
+    }
+    state.suggest = s;
+    renderContractorSuggest();
+    return s;
+  }
+
+  function renderContractorSuggest() {
+    const box = $('#contractorSuggest');
+    if (!box) return;
+    const s = state.suggest;
+    const cust = currentCustomer();
+    if (!s || !cust || !s.name || s.name === cust.name) { box.classList.add('hidden'); return; }
+    const cur = (($('#fContractorName') || {}).value || '').trim();
+    if (!state.opts.contractorSame && cur === s.name) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const txt = $('#contractorSuggestText');
+    if (!txt) return;
+    txt.innerHTML = '💡 직전 계약자 <b>' + esc(s.name) + '</b> 님을 불러올까요?'+
+      (s.relation ? ' <span>(' + esc(s.relation) + ')</span>' : '') +
+      '<em>' + esc(SUGGEST_SOURCE[s.source] || '') +
+      (s.rrn ? '' : ' · 주민번호는 기기에 저장된 경우에만 자동 입력됩니다') + '</em>';
+  }
+
+  function setContractorRelation(rel) {
+    const sel = $('#fContractorRelation');
+    const etc = $('#fContractorRelationEtc');
+    if (!sel) return;
+    const known = ['부모', '배우자', '자녀'];
+    const v = String(rel || '').trim();
+    if (!v) {
+      sel.value = '';
+      if (etc) etc.value = '';
+    } else if (known.indexOf(v) >= 0) {
+      sel.value = v;
+      if (etc) etc.value = '';
+    } else {
+      sel.value = '기타';
+      if (etc) etc.value = v;
+    }
+    const wrap = $('#contractorRelationEtcWrap');
+    if (wrap) wrap.classList.toggle('hidden', sel.value !== '기타');
+  }
+
+  /* 수익자 계좌도 계약자 계좌 사용 */
+  function applyContractorAccount() {
+    if (!state.opts.contractorAccount) return;
+    const c = state.contractor || {};
+    if (!c.bank && !c.account) return;
+    if (c.bank && $('#fBank')) $('#fBank').value = c.bank;
+    if (c.account && $('#fAccount')) $('#fAccount').value = c.account;
+    if ($('#fHolder')) $('#fHolder').value = c.name || c.holder || '';
+    if (state.step === 6) renderSummary();
+  }
+
+  function contractorData() {
+    const sel = $('#fContractorRelation');
+    const etc = $('#fContractorRelationEtc');
+    const rel = sel ? sel.value : '';
+    const etcVal = etc ? etc.value.trim() : '';
+    return {
+      name: (($('#fContractorName') || {}).value || '').trim(),
+      rrn: digitsOnly(($('#fContractorRrn') || {}).value || ''),
+      relation: rel === '기타' ? (etcVal || '기타') : rel,
+      phone: (state.contractor && state.contractor.phone) || '',
+      bank: (state.contractor && state.contractor.bank) || '',
+      account: (state.contractor && state.contractor.account) || '',
+      holder: (state.contractor && state.contractor.holder) || ''
+    };
+  }
+
+  function applyContractorSuggestion(s) {
+    if (!s || !s.name) return;
+    state.opts.contractorSame = false;
+    state.opts.contractorAccount = true;
+    state.contractor = {
+      name: s.name, rrn: s.rrn || '', relation: s.relation || '',
+      phone: s.phone || '', bank: s.bank || '', account: s.account || '', holder: s.holder || s.name
+    };
+    $('#chkContractorSame').checked = false;
+    if ($('#fContractorName')) $('#fContractorName').value = s.name;
+    if ($('#fContractorRrn')) $('#fContractorRrn').value = s.rrn ? prettyRrn(s.rrn) : '';
+    setContractorRelation(s.relation);
+    if ($('#chkContractorAccount')) $('#chkContractorAccount').checked = true;
+    applyContractorAccount();
+    renderContractorUI();
+    toast("직전 계약자 '" + s.name + "' 님을 불러왔습니다.", 2600);
+  }
+
+  function renderContractorUI() {
+    const cust = currentCustomer();
+    const same = !!state.opts.contractorSame;
+    const chk = $('#chkContractorSame');
+    if (chk) chk.checked = same;
+    const hint = $('#contractorSameHint');
+    if (hint) hint.textContent = same
+      ? '본인 청구 — 계약자·수익자 칸에 피보험자 정보가 그대로 찍힙니다'
+      : '계약자·수익자를 따로 받아 각 칸에 나눠 찍습니다';
+    const fields = $('#contractorFields');
+    if (fields) fields.classList.toggle('hidden', same);
+    const acct = $('#chkContractorAccount');
+    if (acct) acct.checked = !!state.opts.contractorAccount;
+    const sel = $('#fContractorRelation');
+    const etcWrap = $('#contractorRelationEtcWrap');
+    if (sel && etcWrap) etcWrap.classList.toggle('hidden', sel.value !== '기타');
+    const who = $('#contractorWho');
+    if (who) {
+      const d = contractorData();
+      who.textContent = !cust ? '고객을 먼저 선택하세요'
+        : same ? (cust.name + ' 본인 청구 — 계약자·수익자도 같은 분')
+        : ((d.name || '계약자 미입력') + ' 님으로 분리 입력');
+    }
+    const note = $('#contractorNote');
+    if (note && cust && !same) {
+      const d = contractorData();
+      if (!d.name) note.textContent = '계약자 성명을 입력하면 청구서 계약자 칸에 이 분 정보가 찍힙니다.';
+      else if (d.rrn.length !== 13) note.textContent = '계약자 주민번호 13자리를 넣으면 주민번호 칸까지 채워집니다. 없으면 그 칸만 비워 둡니다.';
+      else note.textContent = '계약자 · 수익자 = ' + d.name + (d.relation ? ' (' + d.relation + ')' : '') + ' · 보험수익자도 같은 분으로 기재됩니다.';
+    }
+    renderContractorSuggest();
+    renderPartyLine();
+    if (state.step === 6) renderSummary();
+  }
+
+  /* 4단계 서명 화면의 당사자 줄 */
+  function renderPartyLine() {
+    const box = $('#partyLine');
+    const same = !!state.opts.contractorSame;
+    const cust = currentCustomer();
+    const d = contractorData();
+    if (box) {
+      const who = same ? (cust ? cust.name + ' (본인)' : '—') : (d.name || '계약자 미입력');
+      box.innerHTML = '<span>계약자 · 수익자</span><b>' + esc(who) + '</b>' +
+        (!same && d.relation ? '<span>(' + esc(d.relation) + ')</span>' : '') +
+        '<button type="button" class="party-edit" data-act="edit-party">2단계에서 변경</button>';
+    }
+    const l1 = $('#signLabel1');
+    if (l1) l1.textContent = same ? '피보험자 서명' : '피보험자 서명 (미성년자면 비워 두셔도 됩니다)';
+    const bx = $('#beneficiaryBox');
+    if (bx) bx.classList.toggle('hidden', same);
+    const sub = $('#signSub');
+    if (sub) sub.textContent = same
+      ? '손가락 또는 마우스로 서명하면 청구서 서명란에 그대로 찍힙니다.'
+      : '피보험자와 계약자(법정대리인·수익자) 서명을 각각 받습니다.';
   }
 
   /* ---------------- 청구 이력 ---------------- */
@@ -1142,8 +1503,11 @@
       recipientName: $('#fRecipientName').value.trim(),
       recipientRelation: $('#fRecipientRelation').value.trim(),
       include: Object.assign({}, state.opts.include),
-      beneficiarySame: !!state.opts.beneficiarySame,
-      beneficiaryName: (($('#fBeneficiaryName').value || '').trim() || cust.name),
+      contractorSame: state.opts.contractorSame !== false,
+      contractorName: state.opts.contractorSame !== false ? '' : contractorData().name,
+      contractorRelation: state.opts.contractorSame !== false ? '' : contractorData().relation,
+      beneficiarySame: state.opts.contractorSame !== false,
+      beneficiaryName: state.opts.contractorSame !== false ? cust.name : (contractorData().name || cust.name),
       fileName: out.name,
       pageCount: out.pages,
       pdfSize: out.bytes,
@@ -1299,10 +1663,15 @@
       Object.keys(inc).forEach((k) => { inc[k] = !!rec.include[k]; });
       state.opts.include = inc;
     }
-    state.opts.beneficiarySame = rec.beneficiarySame !== false;
-    $('#chkBeneficiarySame').checked = state.opts.beneficiarySame;
-    $('#beneficiaryBox').classList.toggle('hidden', state.opts.beneficiarySame);
-    $('#fBeneficiaryName').value = rec.beneficiaryName || cust.name;
+    const sameParty = (rec.contractorSame !== undefined) ? rec.contractorSame !== false : rec.beneficiarySame !== false;
+    state.opts.contractorSame = sameParty;
+    state.contractorFor = cust.id;
+    const rcName = rec.contractorName || (sameParty ? '' : (rec.beneficiaryName || ''));
+    state.contractor = { name: sameParty ? '' : rcName, rrn: '', relation: sameParty ? '' : (rec.contractorRelation || ''), phone: '', bank: '', account: '', holder: '' };
+    if ($('#fContractorName')) $('#fContractorName').value = sameParty ? '' : rcName;
+    if ($('#fContractorRrn')) $('#fContractorRrn').value = '';
+    setContractorRelation(sameParty ? '' : (rec.contractorRelation || ''));
+    renderContractorUI();
     $('#fRecipientName').value = rec.recipientName || '';
     $('#fRecipientRelation').value = rec.recipientRelation || '';
 
@@ -1601,7 +1970,7 @@
       typeName() {
         const cust = currentCustomer();
         const typed = this.key === 'signature2'
-          ? (($('#fBeneficiaryName').value || '').trim() || (cust ? cust.name : ''))
+          ? (contractorData().name || (cust ? cust.name : ''))
           : (cust ? cust.name : '');
         if (!typed) { toast('고객을 먼저 선택하세요.'); return; }
         const cv = this.canvas, ctx = this.ctx;
@@ -1622,6 +1991,45 @@
   }
   const pad = createPad('#signPad', '#signHint', 'signature');
   const pad2 = createPad('#signPad2', '#signHint2', 'signature2');
+
+  /* 서명 패드 없이(다른 단계에서 발행) 계약자 서명이 비었을 때 쓰는 이름 서명 이미지 */
+  function typedSignatureDataUrl(name) {
+    const text = String(name || '').trim();
+    if (!text) return null;
+    const cv = document.createElement('canvas');
+    cv.width = 480; cv.height = 180;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = '#12233a';
+    ctx.font = 'italic 600 86px "Nanum Brush Script","Segoe Script",cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cv.width / 2, cv.height / 2);
+    // 여백을 잘라 투명 PNG 로 (서명 패드 commit() 과 같은 규칙)
+    const img = ctx.getImageData(0, 0, cv.width, cv.height);
+    const d = img.data;
+    let minX = cv.width, minY = cv.height, maxX = 0, maxY = 0, found = false;
+    for (let y = 0; y < cv.height; y++) {
+      for (let x = 0; x < cv.width; x++) {
+        const i = (y * cv.width + x) * 4;
+        if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) {
+          found = true;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (!found) return null;
+    const padPx = 10;
+    minX = Math.max(0, minX - padPx); minY = Math.max(0, minY - padPx);
+    maxX = Math.min(cv.width, maxX + padPx); maxY = Math.min(cv.height, maxY + padPx);
+    const cw = maxX - minX, ch = maxY - minY;
+    const out = document.createElement('canvas');
+    out.width = cw; out.height = ch;
+    out.getContext('2d').drawImage(cv, minX, minY, cw, ch, 0, 0, cw, ch);
+    return out.toDataURL('image/png');
+  }
 
   /* ---------------- 첨부 ---------------- */
   function addFiles(files) {
@@ -1762,7 +2170,7 @@
   }
 
   function isSignKey(key) {
-    return key.indexOf('signature') >= 0 || /Sign\d*$/.test(key);
+    return key.indexOf('signature') >= 0 || /Sign[A-Z]?\d*$/.test(key);
   }
 
   async function drawSignatureImage(doc, field, dataUrl) {
@@ -1813,24 +2221,49 @@
     };
 
     const otherRecipient = (opt.recipient || []).indexOf('other') >= 0;
-    const beneficiaryName = opt.beneficiarySame
-      ? cust.name
-      : (($('#fBeneficiaryName').value || '').trim() || cust.name);
-    const beneficiarySig = opt.beneficiarySame ? state.signature : (state.signature2 || state.signature);
     const autoAccount = opt.accountMode === 'auto';
+
+    /* ---- 계약자 / 피보험자 / 수익자 ----
+       동일이면 모두 피보험자, 분리면 계약자 칸은 계약자, 수익자 칸은 계약자(=법정대리인). */
+    const sameParty = opt.contractorSame !== false;
+    const cData = contractorData();
+    const cName = sameParty ? cust.name : (cData.name || cust.name);
+    const cRrnDigits = sameParty ? rrn : cData.rrn;
+    const cRrnText = cRrnDigits.length === 13
+      ? cRrnDigits.slice(0, 6) + '-' + cRrnDigits.slice(6) : cRrnDigits;
+    const cRelation = sameParty ? '' : cData.relation;
+    const insuredSig = state.signature;
+    const contractorSig = sameParty ? state.signature
+      : (state.signature2 || (cData.name ? typedSignatureDataUrl(cData.name) : null));
+    const beneficiaryName = cName;
+    const beneficiarySig = sameParty ? insuredSig : contractorSig;
+    const signerName = (sameParty || tpl.signerOnSeparate === 'insured') ? cust.name : cName;
+    const signerSig = (sameParty || tpl.signerOnSeparate === 'insured') ? insuredSig : contractorSig;
+    const rrnText = rrn.slice(0, 6) + '-' + rrn.slice(6);
+    // 보상안내 받으실 분이 계약자면 계약자 이름·휴대전화를 쓴다
+    const recIsContractor = !sameParty && (opt.recipient || []).indexOf('contractor') >= 0;
+    const recPhone = (recIsContractor && cData.phone) ? cData.phone : (cust.phone || '');
+    const recName = otherRecipient ? $('#fRecipientName').value.trim() : (recIsContractor ? cName : cust.name);
+    const signerPhone = sameParty ? (cust.phone || '') : (cData.phone || cust.phone || '');
 
     const values = {
       name: cust.name,
-      rrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
+      rrn: rrnText,
+      insuredName: cust.name,
+      insuredRrn: rrnText,
+      insuredPhone: cust.phone || '',
       phone: cust.phone || '',
       email: cust.email || '',
       company: $('#fCompany').value.trim(),
       dept: $('#fDept').value.trim(),
       job: $('#fJob').value.trim(),
       address: $('#fAddress').value.trim(),
-      contractorName: cust.name,
-      contractorRrn: rrn.slice(0, 6) + '-' + rrn.slice(6),
-      contactName: cust.name,
+      contractorName: cName,
+      contractorRrn: cRrnText,
+      contractorRelation: cRelation,
+      contactName: recName,
+      signerPhone: signerPhone,
+      recipientPhone: recPhone,
       recipientName: otherRecipient ? $('#fRecipientName').value.trim() : '',
       recipientRelation: otherRecipient ? $('#fRecipientRelation').value.trim() : '',
       diagnosis: incident.diagnosis,
@@ -1838,13 +2271,38 @@
       accidentPlace: $('#fPlace').value.trim(),
       bank: autoAccount ? '' : $('#fBank').value.trim(),
       account: autoAccount ? '' : $('#fAccount').value.trim(),
-      holder: autoAccount ? '' : ($('#fHolder').value.trim() || cust.name),
+      holder: autoAccount ? '' : ($('#fHolder').value.trim() || (sameParty ? cust.name : cName)),
       accidentDateText: dateParts.y + '. ' + Number(dateParts.m) + '. ' + Number(dateParts.d) + '.',
-      signName: cust.name,
-      signName5: cust.name,
+      signName: signerName,
+      signName1: signerName,
+      signName5: signerName,
+      signNameC: signerName,
+      contractorSignName: cName,
+      contractorSignName5: cName,
+      borrowerName: cust.name,
       beneficiaryName: beneficiaryName,
-      beneficiaryName5: beneficiaryName
+      beneficiaryName5: beneficiaryName,
+      beneficiaryRelation: cRelation
     };
+    /* 같은 칸 이름이 양식마다 달라도 사람별로 풀린다 */
+    function personOfKey(key) {
+      if (key.indexOf('contractor') === 0) return 'contractor';
+      if (key.indexOf('beneficiary') === 0) return 'beneficiary';
+      if (key.indexOf('insured') === 0) return 'insured';
+      return 'signer';
+    }
+    function nameForPerson(p) {
+      if (p === 'contractor') return cName;
+      if (p === 'beneficiary') return beneficiaryName;
+      if (p === 'insured') return cust.name;
+      return signerName;
+    }
+    function sigForPerson(p) {
+      if (p === 'contractor') return contractorSig;
+      if (p === 'beneficiary') return beneficiarySig;
+      if (p === 'insured') return insuredSig;
+      return signerSig;
+    }
 
     // 현대해상 양식에는 진단명 칸이 없다 → 치료경위에 함께 기재
     let detailText = incident.detail;
@@ -1867,6 +2325,8 @@
     for (const key of Object.keys(tpl.fields)) {
       const f = tpl.fields[key];
       if (isSignKey(key)) continue;
+      // 계약자·법정대리인 전용 칸 — 본인 청구(동일)면 비워 둔다
+      if (f.when === 'separate' && sameParty) continue;
       // 부서명·하시는 일·주소·회사명은 선택한 경우에만 기재
       if ((tpl.optionalFields || []).indexOf(key) >= 0 && !opt.include[key]) continue;
       // 보상안내 받으실 분 휴대전화 — 보험계약자·피보험자를 고른 경우에만 기재
@@ -1879,7 +2339,10 @@
       // 한 글자씩 칸에 맞춰 기재 (주민번호 13칸 등)
       if (f.type === 'digits') {
         const src = f.from === 'phone' ? digitsOnly(cust.phone)
-          : (f.from === 'account' ? digitsOnly(autoAccount ? '' : $('#fAccount').value) : rrn);
+          : (f.from === 'recipientPhone' ? digitsOnly(recPhone)
+            : (f.from === 'account' ? digitsOnly(autoAccount ? '' : $('#fAccount').value)
+              : (f.from === 'contractorRrn' ? cRrnDigits
+                : (f.from === 'beneficiaryRrn' ? (sameParty ? rrn : cRrnDigits) : rrn))));
         const centers = f.centers || [];
         if (!src) continue;
         if (f.from === 'phone' && src.length !== centers.length) {
@@ -1896,10 +2359,16 @@
       }
       // 인쇄된 '-' 표시를 피해 구간별로 나누어 기재 (전화번호 등)
       if (f.type === 'seg') {
-        const isRrn = f.from === 'rrn';
-        const src = isRrn ? (rrn.slice(0, 6) + '-' + rrn.slice(6)) : (cust.phone || '');
+        const from = f.from || 'rrn';
+        const isRrn = from === 'rrn' || from === 'contractorRrn' || from === 'beneficiaryRrn';
+        const segRrn = from === 'contractorRrn' ? cRrnDigits
+          : (from === 'beneficiaryRrn' ? (sameParty ? rrn : cRrnDigits) : rrn);
+        const src = isRrn ? (segRrn.slice(0, 6) + '-' + segRrn.slice(6))
+          : (from === 'phone' ? (cust.phone || '') : String($('#fAccount').value || ''));
         const spans = f.spans || [];
-        const groups = isRrn ? [rrn.slice(0, 6), rrn.slice(6)] : String(src).split(/\D+/).filter(Boolean);
+        const groups = (isRrn && segRrn.length === 13)
+          ? [segRrn.slice(0, 6), segRrn.slice(6)]
+          : String(src).split(/\D+/).filter(Boolean);
         if (groups.length === spans.length) {
           groups.forEach((g, i) => {
             const [sx, ex] = spans[i];
@@ -1965,8 +2434,12 @@
       }
 
       let val = values[key];
-      if (val == null && key.indexOf('signName') === 0) val = cust.name;
-      if (val == null && key.indexOf('beneficiaryName') === 0) val = beneficiaryName;
+      // contractorRelationH·beneficiaryName5·insuredNameH 처럼 페이지 표시가 붙은 칸은 기본 이름으로 찾는다
+      if (val == null) {
+        const base = key.replace(/[A-Z]$/, '').replace(/\d+$/, '');
+        if (base !== key && values[base] != null) val = values[base];
+      }
+      if (val == null && /Name/.test(key)) val = nameForPerson(personOfKey(key));
       if (!val) continue;
       // 병원명/진료과가 나뉜 칸: '병원명 진료과'를 공백 기준으로 나누어 기재
       if (f.dept) {
@@ -2040,12 +2513,14 @@
       });
     });
 
-    // 서명 — 피보험자(1·5p), 보험수익자(1·5p)
+    // 서명 — 피보험자 / 계약자(법정대리인) / 수익자별로 나눠 찍는다
     // beneficiarySign·beneficiarySign5처럼 'signature' 대신 'Sign'으로 끝나는 키도 포함한다
     for (const k of Object.keys(tpl.fields)) {
       if (!isSignKey(k)) continue;
-      const sig = k.indexOf('beneficiary') === 0 ? beneficiarySig : state.signature;
-      await drawSignatureImage(doc, tpl.fields[k], sig);
+      const f = tpl.fields[k];
+      if (f.when === 'separate' && sameParty) continue;
+      const sig = sigForPerson(personOfKey(k));
+      await drawSignatureImage(doc, f, sig);
     }
 
     // 양식 뒤쪽 안내·예시 페이지 제외 → 1~5페이지만 남긴다
@@ -2105,6 +2580,13 @@
       ensureUnlocked(generate);
       return;
     }
+    const sameParty = state.opts.contractorSame !== false;
+    if (!sameParty) {
+      const cd = contractorData();
+      if (!cd.name) { toast('계약자 성명을 입력하세요.'); go(2); return; }
+      if (cd.rrn.length !== 13) toast('계약자 주민등록번호가 없어 계약자 주민번호 칸은 비워 둡니다.', 3200);
+      if (!state.signature2) toast('계약자 서명이 비어 있어 이름으로 대신 채웁니다.', 3000);
+    }
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '⏳ 만드는 중…';
@@ -2126,6 +2608,7 @@
       state.result = made[0];
       state.pdfBlob = made[0].blob;
       state.pdfName = made[0].name;
+      if (!sameParty) rememberContractor(currentCustomer());   // 피보험자별 직전 계약자 저장
       renderResults();
       $('#resultBox').classList.remove('hidden');
       $('#driveStatus').textContent = '';
@@ -2424,15 +2907,21 @@
     const incText = mergedOptionalFields().length
       ? (incKeys.length ? incKeys.map((k) => INCLUDE_LABEL[k]).join(', ') : '회사·부서·직업·주소 생략')
       : '해당 없음';
-    const signText = state.signature
-      ? (state.opts.beneficiarySame ? '피보험자 = 수익자 (같은 서명)' : '피보험자 · 수익자 각각 서명')
-      : '미등록';
+    const signText = (!state.signature && !state.signature2)
+      ? '미등록'
+      : (state.opts.contractorSame !== false
+        ? '피보험자 = 계약자·수익자 (같은 서명)'
+        : ((state.signature ? '피보험자 서명' : '피보험자 서명 없음') + ' · ' + (state.signature2 ? '계약자 서명' : '계약자 이름 서명')));
     const markCount = consentMarkCount();
     const rows = [
       ['보험사', multi
         ? selectedNames().join(' · ') + ' (' + tpls.length + '곳)'
         : (t ? t.insurer + ' · ' + t.title : '—')],
       ['고객', c ? c.name + ' (' + maskRrn(isUnlocked() ? rrnOf(c) : '') + ')' : '—'],
+      ['계약자·수익자', state.opts.contractorSame === false
+        ? ((contractorData().name || '미입력') + (contractorData().relation ? ' (' + contractorData().relation + ')' : '') +
+           (contractorData().rrn.length === 13 ? '' : ' · 주민번호 없음'))
+        : (c ? c.name + ' (본인)' : '—')],
       ['사고일', ($('#fAccidentDate').value || '—') + ($('#fAccidentTime').value ? ' ' + $('#fAccidentTime').value : '')],
       ['청구 담보', covText],
       ['보상안내 받으실 분', recText],
@@ -2542,10 +3031,7 @@
       const inp = $('#f' + cb.dataset.k.charAt(0).toUpperCase() + cb.dataset.k.slice(1));
       if (inp) inp.disabled = !cb.checked;
     });
-    const same = $('#chkBeneficiarySame');
-    if (same) same.checked = !!state.opts.beneficiarySame;
-    const bb = $('#beneficiaryBox');
-    if (bb) bb.classList.toggle('hidden', state.opts.beneficiarySame);
+    renderContractorUI();
     const ca = $('#chkConsentAll');
     if (ca) ca.checked = !!state.consent.all;
   }
@@ -2562,9 +3048,13 @@
     $('#btnPrev').disabled = state.step === 1;
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
-    if (state.step === 2) renderCustomers();
+    if (state.step === 2) { renderCustomers(); renderContractorUI(); }
     if (state.step === 1) renderInsurers();
-    if (state.step === 4) { pad.resize(); if (!state.opts.beneficiarySame) pad2.resize(); }
+    if (state.step === 4) {
+      renderPartyLine();
+      pad.resize();
+      if (state.opts.contractorSame === false) setTimeout(() => pad2.resize(), 60);
+    }
     updateNextState();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -2585,6 +3075,10 @@
     if (state.step === 6) { go(1); return; }
     if (state.step === 5 && !state.attachments.length) {
       // 첨부 없이도 진행 가능(확인만)
+    }
+    // 계약자를 분리 입력했는데 서명을 안 그렸으면 이름으로 대신 채운다
+    if (state.step === 4 && state.opts.contractorSame === false && !state.signature2) {
+      pad2.typeName();
     }
     go(state.step + 1);
   }
@@ -2638,6 +3132,7 @@
     store.loadSettings();
     store.loadCustomers();
     store.loadClaims();
+    store.loadContractors();
     seedSamples();
     setLockIcon();
     updateSheetStatus();
@@ -2741,14 +3236,39 @@
     $('#btnSign2Clear').addEventListener('click', () => pad2.clear());
     $('#btnSign2Type').addEventListener('click', () => pad2.typeName());
 
-    // 보험수익자 동일 토글
-    $('#chkBeneficiarySame').addEventListener('change', (e) => {
-      state.opts.beneficiarySame = e.target.checked;
-      $('#beneficiaryBox').classList.toggle('hidden', state.opts.beneficiarySame);
-      if (!state.opts.beneficiarySame) setTimeout(() => pad2.resize(), 60);
-      if (state.step === 6) renderSummary();
+    // 계약자·수익자 (v1.8) — 본인 청구 ↔ 분리 입력
+    $('#chkContractorSame').addEventListener('change', (e) => {
+      state.opts.contractorSame = e.target.checked;
+      if (!state.opts.contractorSame) {
+        const d = contractorData();
+        if (!d.name) { $('#fContractorName').value = ''; }
+      }
+      renderContractorUI();
     });
-    $('#fBeneficiaryName').addEventListener('input', () => { if (state.step === 6) renderSummary(); });
+    ['#fContractorName', '#fContractorRrn', '#fContractorRelationEtc'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('input', () => renderContractorUI());
+    });
+    $('#fContractorRelation').addEventListener('change', () => {
+      const wrap = $('#contractorRelationEtcWrap');
+      if (wrap) wrap.classList.toggle('hidden', $('#fContractorRelation').value !== '기타');
+      renderContractorUI();
+    });
+    $('#fContractorRrn').addEventListener('blur', (e) => {
+      const d = digitsOnly(e.target.value);
+      if (d.length === 13) e.target.value = prettyRrn(d);
+    });
+    $('#btnPickContractor').addEventListener('click', () => openImportModal('contractor'));
+    $('#chkContractorAccount').addEventListener('change', (e) => {
+      state.opts.contractorAccount = e.target.checked;
+      if (state.opts.contractorAccount) applyContractorAccount();
+    });
+    const applySug = $('#btnApplySuggest');
+    if (applySug) applySug.addEventListener('click', () => applyContractorSuggestion(state.suggest));
+    const partyLine = $('#partyLine');
+    if (partyLine) partyLine.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-act="edit-party"]')) go(2);
+    });
 
     // 상세 동의서 전체 동의
     $('#chkConsentAll').addEventListener('change', (e) => {
