@@ -7,7 +7,7 @@
    - v1.6: 첨부 사진 가장자리 조정(원근 보정·회전·스캔 보정) — crop.js
    - v1.7: 여러 보험사 동시 선택(토글) → 한 번의 입력·서명·첨부로 보험사별 PDF 발행
    - v1.7.1: 보험사별 카드에 다운로드·공유(모바일팩스)·시트 기록 저장·미리보기·팩스 복사 전체 메뉴
-   - v1.7.2: 피클 미니앱 대응 — confirm() 대체 앱 내 확인창, 시트 연결을 api/sheet 중계로, 하단 안전 영역 여백
+   - v1.7.2: 피클 미니앱 대응 — 브라우저 기본 확인창 대신 앱 내 확인창, 시트 연결을 api/sheet 중계로, 양식 PDF 내장본, 하단 안전 영역 여백
    ============================================================ */
 (function () {
   'use strict';
@@ -68,14 +68,14 @@
   }
 
   /* ---------------- 확인 대화상자 ----------------
-     브라우저 기본 confirm()은 피클 미니앱에서 항상 '취소'로 답하므로
+     브라우저 기본 확인창은 피클 미니앱에서 항상 '취소'로 답하므로
      웹·미니앱 모두에서 똑같이 동작하는 앱 안의 확인창을 쓴다. */
   function askConfirm(message, opts) {
     const o = opts || {};
     const modal = $('#confirmModal');
     const okBtn = $('#confirmOk');
     const cancelBtn = $('#confirmCancel');
-    if (!modal || !okBtn || !cancelBtn) return Promise.resolve(window.confirm(message));
+    if (!modal || !okBtn || !cancelBtn) return Promise.resolve(false);
     return new Promise((resolve) => {
       const titleEl = $('#confirmTitle');
       const msgEl = $('#confirmMsg');
@@ -731,11 +731,50 @@
   }
 
   /* ---------------- 템플릿 ---------------- */
+  // 피클 미니앱은 폴더에 .pdf·.json 을 담을 수 없다. 같은 내용을 JS로 함께 넣어 두고
+  // (tools/sync_miniapp.sh 이 생성) 파일 읽기가 실패하면 그쪽을 쓴다. 오피스는 늘 파일을 읽는다.
+  function injectScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('불러오지 못했습니다: ' + src));
+      document.body.appendChild(s);
+    });
+  }
   async function loadTemplates() {
-    const res = await fetch('templates/forms.json', { cache: 'no-cache' });
-    const data = await res.json();
+    let data = null;
+    try {
+      const res = await fetch('templates/forms.json', { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      data = await res.json();
+    } catch (e) {
+      if (!window.__CM_FORMS) await injectScript('templates/forms.js');
+      data = window.__CM_FORMS;
+      if (!data) throw new Error('양식 정보를 찾지 못했습니다.');
+    }
     state.templates = data.templates || [];
     state.templates.forEach((t) => { t.pageIndex = t.pageIndex || 0; });
+  }
+
+  /* 양식 PDF 바이트 — 오피스는 파일, 미니앱은 base64 로 내장한 조각 */
+  async function templateBytes(file) {
+    try {
+      const res = await fetch(file, { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.arrayBuffer();
+    } catch (e) {
+      window.__CM_TPL = window.__CM_TPL || {};
+      if (!window.__CM_TPL[file]) {
+        await injectScript(file.replace(/\.pdf$/i, '') + '.b64.js');
+      }
+      const b64 = window.__CM_TPL[file];
+      if (!b64) throw new Error('양식을 찾지 못했습니다: ' + file);
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out.buffer;
+    }
   }
 
   /* ---------------- 보험사 선택 (복수 토글) ---------------- */
@@ -1752,7 +1791,7 @@
 
     const { PDFDocument, rgb } = PDFLib;
 
-    const tplBytes = await (await fetch(tpl.file)).arrayBuffer();
+    const tplBytes = await templateBytes(tpl.file);
     const doc = await PDFDocument.load(tplBytes);
     doc.registerFontkit(window.fontkit);
     const fontBytes = await getFontBytes();

@@ -368,7 +368,7 @@ html, body {
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .modal-actions .spacer { flex: 1; }
 
-/* 확인 대화상자 — confirm()이 막힌 미니앱에서도 같은 모양으로 동작 */
+/* 확인 대화상자 — 브라우저 기본 확인창이 막힌 미니앱에서도 같은 모양으로 동작 */
 .confirm-card { max-width: 340px; }
 .confirm-msg {
   margin: 6px 0 4px; white-space: pre-line;
