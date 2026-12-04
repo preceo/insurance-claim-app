@@ -1487,6 +1487,18 @@
      "y": 430.5,
      "w": 52.0,
      "h": 15.0
+    },
+    "writeDate5": {
+     "page": 4,
+     "y": 404.5,
+     "size": 10.0,
+     "align": "center",
+     "yearDigits": 2,
+     "parts": {
+      "year": 114.0,
+      "month": 157.0,
+      "day": 194.0
+     }
     }
    },
    "checks": {
