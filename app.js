@@ -1,9 +1,10 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.5.0)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.6.0)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
    - v1.5: 구글 시트 연동 패널, 시트 고객 불러오기, 발행 시 자동 기록
+   - v1.6: 첨부 사진 가장자리 조정(원근 보정·회전·스캔 보정) — crop.js
    ============================================================ */
 (function () {
   'use strict';
@@ -13,7 +14,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.6.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -1091,6 +1092,7 @@
     // 서명·첨부·발행 결과는 새로 받는다
     state.signature = null;
     state.signature2 = null;
+    state.attachments.forEach((a) => { if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl); });
     state.attachments = [];
     state.pdfBlob = null;
     state.pdfName = '';
@@ -1403,16 +1405,34 @@
 
   /* ---------------- 첨부 ---------------- */
   function addFiles(files) {
+    const added = [];
     Array.from(files).forEach((f) => {
       const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
       const isImg = /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name);
       if (!isPdf && !isImg) { toast('이미지와 PDF만 첨부할 수 있습니다: ' + f.name); return; }
-      state.attachments.push({
+      const a = {
         id: 'a' + Math.random().toString(36).slice(2, 9),
         file: f, name: f.name, size: f.size, kind: isPdf ? 'pdf' : 'image'
-      });
+      };
+      if (!isPdf) {
+        // 가장자리 조정은 언제든 원본에서 다시 할 수 있게 원본을 보관한다
+        a.origFile = f;
+        a.origName = f.name;
+      }
+      state.attachments.push(a);
+      if (!isPdf) added.push(a);
     });
     renderAttachments();
+    // 사진은 한 장씩 순서대로 가장자리 조정 화면을 띄운다(PDF는 바로 첨부)
+    if (added.length) openCropEditor(added, 0);
+  }
+
+  function openCropEditor(list, startIndex) {
+    if (!window.ClaimCrop || !list || !list.length) return;
+    window.ClaimCrop.edit(list, startIndex || 0, {
+      onUpdate: () => renderAttachments(),
+      onFinish: () => renderAttachments()
+    });
   }
   function renderAttachments() {
     const box = $('#attachList');
@@ -1425,9 +1445,12 @@
         '<div class="attach-thumb" id="' + thumbId + '">' + (a.kind === 'pdf' ? '📄' : '🖼') + '</div>' +
         '<div class="attach-body">' +
           '<div class="attach-name">' + (i + 1) + '. ' + esc(a.name) + '</div>' +
-          '<div class="attach-size">' + a.kind.toUpperCase() + ' · ' + fmtSize(a.size) + '</div>' +
+          '<div class="attach-size">' + a.kind.toUpperCase() +
+            (a.edited ? '<span class="edited-tag">보정</span>' : '') +
+            ' · ' + fmtSize(a.size) + '</div>' +
         '</div>' +
         '<div class="attach-actions">' +
+          (a.kind === 'image' ? '<button class="mini-btn mini-text" data-act="crop" title="자르기 · 원근 보정">✂️ 보정</button>' : '') +
           '<button class="mini-btn" data-act="up" title="위로">↑</button>' +
           '<button class="mini-btn" data-act="down" title="아래로">↓</button>' +
           '<button class="mini-btn" data-act="del" title="삭제">✕</button>' +
@@ -1437,21 +1460,26 @@
         if (!act) return;
         const k = act.dataset.act;
         const idx = state.attachments.indexOf(a);
+        if (k === 'crop') {
+          openCropEditor([a], 0);
+          return;
+        }
         if (k === 'up' && idx > 0) {
           state.attachments.splice(idx - 1, 0, state.attachments.splice(idx, 1)[0]);
         } else if (k === 'down' && idx < state.attachments.length - 1) {
           state.attachments.splice(idx + 1, 0, state.attachments.splice(idx, 1)[0]);
         } else if (k === 'del') {
           state.attachments.splice(idx, 1);
+          if (a.thumbUrl) { URL.revokeObjectURL(a.thumbUrl); a.thumbUrl = ''; }
         }
         renderAttachments();
       });
       box.appendChild(row);
       if (a.kind === 'image') {
-        const url = URL.createObjectURL(a.file);
+        if (!a.thumbUrl) a.thumbUrl = URL.createObjectURL(a.file);
         const img = document.createElement('img');
         img.className = 'attach-thumb';
-        img.src = url;
+        img.src = a.thumbUrl;
         const holder = row.querySelector('#' + thumbId);
         if (holder) holder.replaceWith(img);
       }
