@@ -7,6 +7,7 @@
    - v1.6: 첨부 사진 가장자리 조정(원근 보정·회전·스캔 보정) — crop.js
    - v1.7: 여러 보험사 동시 선택(토글) → 한 번의 입력·서명·첨부로 보험사별 PDF 발행
    - v1.7.1: 보험사별 카드에 다운로드·공유(모바일팩스)·시트 기록 저장·미리보기·팩스 복사 전체 메뉴
+   - v1.7.2: 피클 미니앱 대응 — confirm() 대체 앱 내 확인창, 시트 연결을 api/sheet 중계로, 하단 안전 영역 여백
    ============================================================ */
 (function () {
   'use strict';
@@ -16,7 +17,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.7.1';
+  const APP_VERSION = '1.7.2';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -64,6 +65,48 @@
     el.classList.remove('hidden');
     clearTimeout(toast._t);
     toast._t = setTimeout(() => el.classList.add('hidden'), ms || 2200);
+  }
+
+  /* ---------------- 확인 대화상자 ----------------
+     브라우저 기본 confirm()은 피클 미니앱에서 항상 '취소'로 답하므로
+     웹·미니앱 모두에서 똑같이 동작하는 앱 안의 확인창을 쓴다. */
+  function askConfirm(message, opts) {
+    const o = opts || {};
+    const modal = $('#confirmModal');
+    const okBtn = $('#confirmOk');
+    const cancelBtn = $('#confirmCancel');
+    if (!modal || !okBtn || !cancelBtn) return Promise.resolve(window.confirm(message));
+    return new Promise((resolve) => {
+      const titleEl = $('#confirmTitle');
+      const msgEl = $('#confirmMsg');
+      if (titleEl) titleEl.textContent = o.title || '확인';
+      if (msgEl) msgEl.textContent = message;
+      okBtn.textContent = o.okText || '확인';
+      okBtn.classList.toggle('btn-danger', !!o.danger);
+      okBtn.classList.toggle('btn-primary', !o.danger);
+      cancelBtn.textContent = o.cancelText || '취소';
+      modal.classList.remove('hidden');
+      let done = false;
+      function finish(v) {
+        if (done) return;
+        done = true;
+        modal.classList.add('hidden');
+        okBtn.removeEventListener('click', onOk);
+        cancelBtn.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+        resolve(v);
+      }
+      function onOk() { finish(true); }
+      function onCancel() { finish(false); }
+      function onBackdrop(e) { if (e.target === modal) finish(false); }
+      function onKey(e) { if (e.key === 'Escape') finish(false); }
+      okBtn.addEventListener('click', onOk);
+      cancelBtn.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      setTimeout(() => { try { okBtn.focus(); } catch (e) { /* ignore */ } }, 60);
+    });
   }
   function fmtSize(n) {
     if (n < 1024) return n + ' B';
@@ -177,7 +220,35 @@
   const api = {
     url() { return (state.settings.sheetUrl || '').trim(); },
     enabled() { return !!this.url(); },
+    // 피클 미니앱에서는 외부 호스트 fetch가 막혀 있어 app.py의 api/sheet 중계를 거친다.
+    isMiniApp() {
+      return !!(typeof window !== 'undefined' && window.initialData && window.initialData.miniApp);
+    },
+    // 미니앱 → app.py(/api/sheet) → Apps Script 웹앱 순서로 중계한다.
+    async bridge(method, payload) {
+      let res;
+      try {
+        res = await fetch('api/sheet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: method, url: this.url(), payload: payload || {} })
+        });
+      } catch (e) {
+        throw new Error('시트 중계에 연결하지 못했습니다.');
+      }
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (!data) throw new Error('시트 중계 응답을 읽지 못했습니다. (HTTP ' + res.status + ')');
+      return data;
+    },
     jsonp(params) {
+      // 미니앱: <script> 주입(JSONP)도 막히므로 GET 계열도 중계로 처리한다
+      if (this.isMiniApp()) {
+        const act = (params && params.action) || 'ping';
+        const payload = Object.assign({}, params || {});
+        delete payload.action;
+        return this.bridge(act, payload);
+      }
       return new Promise((resolve, reject) => {
         const cb = 'cmcb_' + Math.random().toString(36).slice(2);
         const qs = Object.keys(params).map((k) => k + '=' + encodeURIComponent(params[k])).join('&');
@@ -196,6 +267,7 @@
       });
     },
     async post(payload) {
+      if (this.isMiniApp()) return this.bridge('post', payload);
       // Content-Type: text/plain → CORS 프리플라이트 없이 Apps Script로 전송
       const res = await fetch(this.url(), {
         method: 'POST',
@@ -322,9 +394,12 @@
     catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
   }
 
-  function disconnectSheet() {
+  async function disconnectSheet() {
     if (!sheetConnected()) { toast('이미 연결되어 있지 않습니다.'); return; }
-    if (!confirm('구글 시트 연결을 해제할까요?\n시트에 저장된 데이터는 그대로 남습니다.')) return;
+    const ok = await askConfirm('구글 시트 연결을 해제할까요?\n시트에 저장된 데이터는 그대로 남습니다.', {
+      title: '구글 시트 연결 해제', okText: '연결 해제', danger: true
+    });
+    if (!ok) return;
     state.settings.sheetUrl = '';
     store.saveSettings();
     state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null };
@@ -578,7 +653,9 @@
       try {
         res = await api.post(payload);
       } catch (postErr) {
-        // POST가 막히면 JSONP(GET)로 한 번 더 시도
+        // 웹: POST가 막히면 JSONP(GET)로 한 번 더 시도
+        // 미니앱: 중계가 실패한 것이므로 GET 재시도는 같은 실패에 중복 기록 위험만 더한다
+        if (api.isMiniApp()) throw postErr;
         res = await api.saveClaimGet(payload);
       }
       if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
@@ -1275,7 +1352,10 @@
 
   async function deleteCustomer() {
     if (!editing) return;
-    if (!confirm('이 고객을 삭제할까요? 되돌릴 수 없습니다.')) return;
+    const ok = await askConfirm('이 고객을 삭제할까요? 되돌릴 수 없습니다.', {
+      title: '고객 삭제', okText: '삭제', danger: true
+    });
+    if (!ok) return;
     state.customers = state.customers.filter((c) => c.id !== editing.id);
     if (state.selectedId === editing.id) state.selectedId = null;
     store.saveCustomers();
@@ -2174,6 +2254,20 @@
     a.remove();
   }
 
+  /* 👁 미리보기 — 새 창이 막힌 화면(피클 미니앱·임베드)에서는 PDF 저장으로 대신한다 */
+  function openPreview(url, name) {
+    let w = null;
+    try { w = window.open(url, '_blank'); } catch (e) { w = null; }
+    if (w) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name || 'claim.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('이 화면에서는 바로 열 수 없어 PDF를 저장했습니다.', 3600);
+  }
+
   async function saveAllResults(e) {
     if (state.results.length < 2) return; // 1개는 링크 기본 동작
     if (e) e.preventDefault();
@@ -2651,7 +2745,7 @@
     $('#btnPreview').addEventListener('click', () => {
       if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
       const url = (state.results[0] && state.results[0].url) || URL.createObjectURL(state.pdfBlob);
-      window.open(url, '_blank');
+      openPreview(url, state.pdfName);
     });
 
     // 여러 보험사 발행 결과 — 카드별 다운로드·공유·시트 저장·미리보기·팩스 복사, 전체 저장, 추가 작성
@@ -2664,7 +2758,7 @@
       const r = state.results[i];
       if (!r) return;
       if (btn.dataset.act === 'preview') {
-        window.open(r.url, '_blank');
+        openPreview(r.url, r.name);
       } else if (btn.dataset.act === 'share') {
         shareResultAt(i);
       } else if (btn.dataset.act === 'sheet') {

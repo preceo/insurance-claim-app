@@ -28,7 +28,12 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-#app { max-width: 640px; margin: 0 auto; padding-bottom: 92px; min-height: 100vh; background: var(--bg); }
+#app {
+  max-width: 640px; margin: 0 auto;
+  /* 하단 고정 버튼 높이 + 홈 인디케이터·탭바 여백 */
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  min-height: 100vh; background: var(--bg);
+}
 
 /* ===== 상단 ===== */
 .topbar {
@@ -362,19 +367,28 @@ html, body {
 .modal-card input:focus { outline: none; border-color: var(--accent); }
 .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .modal-actions .spacer { flex: 1; }
+
+/* 확인 대화상자 — confirm()이 막힌 미니앱에서도 같은 모양으로 동작 */
+.confirm-card { max-width: 340px; }
+.confirm-msg {
+  margin: 6px 0 4px; white-space: pre-line;
+  font-size: 13.5px; line-height: 1.55; color: #45556b;
+}
+.confirm-card .modal-actions .btn { flex: 1; }
+#confirmOk.btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
 .error-text { color: var(--danger); font-size: 12px; min-height: 16px; margin: 0; }
 .version-note { font-size: 10.5px; color: #9aa8b8; margin-top: 14px; }
 
 /* ===== 토스트 ===== */
 .toast {
-  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
   z-index: 80; padding: 11px 18px; border-radius: 99px;
   background: rgba(15, 37, 64, .94); color: #fff; font-size: 13px; font-weight: 600;
   max-width: 88vw; text-align: center;
 }
 .toast.hidden { display: none; }
 /* 가장자리 조정 중에는 하단 버튼을 가리지 않게 위로 올린다 */
-body.crop-open .toast { bottom: 186px; }
+body.crop-open .toast { bottom: calc(186px + env(safe-area-inset-bottom, 0px)); }
 
 /* ===== 인쇄 ===== */
 @media (min-width: 720px) {
