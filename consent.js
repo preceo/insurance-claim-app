@@ -283,7 +283,6 @@
     if (isSent({ id: state.fileId, name: state.fileName })) meta += ' · 발송 완료';
     $('#loadedMeta').textContent = meta;
     $('#factName').textContent = state.name || '(자동 추출 실패 — 이름으로 서명할 때 직접 입력)';
-    $('#factFax').textContent = state.fax;
     updateFactDate();
     showWrite();
     $('#inFax').value = state.fax;
