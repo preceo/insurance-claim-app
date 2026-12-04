@@ -18,9 +18,10 @@
   const LS_CUSTOMERS = 'cm.customers.v1';
   const LS_CLAIMS = 'cm.claims.v1';
   const LS_CONTRACTORS = 'cm.contractors.v1';   // 피보험자별 직전 계약자 (v1.8)
+  const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.8.2';
+  const APP_VERSION = '1.8.3';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -61,6 +62,7 @@
     consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
     claimLog: [],          // 발행한 청구 이력(localStorage)
     hist: { open: false, customerId: null, q: '' },
+    histHidden: [],        // 시트에서 온 이력 중 화면에서 감춘 id (v1.8.3)
     lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
     sheet: {               // 구글 시트에서 불러온 데이터
       customers: [], history: [], view: 'customers',
@@ -201,6 +203,16 @@
     },
     saveContractors() {
       try { localStorage.setItem(LS_CONTRACTORS, JSON.stringify(state.contractorMap)); } catch (e) { /* 무시 */ }
+    },
+    loadHistHidden() {
+      try {
+        const raw = localStorage.getItem(LS_HIST_HIDDEN);
+        const arr = raw ? JSON.parse(raw) : [];
+        state.histHidden = Array.isArray(arr) ? arr.filter((v) => typeof v === 'string') : [];
+      } catch (e) { state.histHidden = []; }
+    },
+    saveHistHidden() {
+      try { localStorage.setItem(LS_HIST_HIDDEN, JSON.stringify(state.histHidden.slice(0, 800))); } catch (e) { /* 무시 */ }
     },
     nextId() {
       return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1546,6 +1558,7 @@
       ? state.customers.find((c) => c.id === state.hist.customerId) : null;
     const bar = $('#histCustomerBar');
     let list = sortedClaims();
+    if (state.histHidden.length) list = list.filter((cl) => state.histHidden.indexOf(cl.id) < 0);
 
     if (cust) {
       bar.classList.remove('hidden');
@@ -1575,6 +1588,13 @@
         ? '청구 이력 ' + list.length + '건'
         : '최근 청구 이력 ' + list.length + '건 · 총 고객 ' + state.customers.length + '명';
     }
+    // '이 기기 기록 비우기' — 이 기기에 저장된 이력이 없으면 감춘다
+    const clearBtn = $('#histClearLocal');
+    if (clearBtn) {
+      const localN = state.claimLog.length;
+      clearBtn.classList.toggle('hidden', localN === 0);
+      clearBtn.textContent = '이 기기 기록 비우기' + (localN ? ' (' + localN + ')' : '');
+    }
 
     box.innerHTML = '';
     if (!list.length) {
@@ -1597,6 +1617,8 @@
           '<span class="hist-ins">' + esc(cl.insurer || '보험사 미상') + '</span>' +
           (kind ? '<span class="hist-badge">' + esc(kind) + '</span>' : '') +
           (!cl.url ? '<span class="hist-badge local">이 기기</span>' : '') +
+          '<button class="hist-del" data-act="del" data-id="' + esc(cl.id) +
+            '" title="이 청구 이력 삭제" aria-label="이 청구 이력 삭제">🗑</button>' +
         '</div>' +
         '<div class="hist-cust">' + esc(cl.customerName || '고객 미상') + '</div>' +
         '<div class="hist-diag">' + esc(cl.diagnosis || '진단명 없음') + '</div>' +
@@ -1610,11 +1632,78 @@
           '<button class="btn btn-sm btn-primary" data-act="reclaim" data-id="' + esc(cl.id) + '">이 내용으로 재청구</button>' +
         '</div>';
       item.addEventListener('click', (ev) => {
+        const delBtn = ev.target.closest('[data-act="del"]');
+        if (delBtn) { ev.stopPropagation(); deleteClaim(delBtn.dataset.id); return; }
         const btn = ev.target.closest('[data-act="reclaim"]');
         if (btn) reclaim(btn.dataset.id);
       });
       box.appendChild(item);
     });
+  }
+
+  /* ---------------- 청구 이력 삭제 · 비우기 (v1.8.3) ----------------
+     이 기기(state.claimLog) 기록은 그 자리에서 지우고,
+     구글 시트에서 온 기록은 시트 원본을 건드리지 않고 화면에서만 감춘다. */
+  async function deleteClaim(id) {
+    const i = state.claimLog.findIndex((c) => c.id === id);
+    const rec = i >= 0 ? state.claimLog[i] : null;
+
+    if (!rec) {
+      // 이 기기에 없는 이력(시트 배지 등) → 프런트 숨김 목록에 넣어 화면에서만 감춘다
+      if (state.histHidden.indexOf(id) < 0) {
+        state.histHidden.push(id);
+        store.saveHistHidden();
+        renderHistory();
+      }
+      toast('화면에서 감췄습니다. 시트 원본은 구글 시트에서 직접 지우세요.', 3000);
+      return;
+    }
+
+    const label = [fmtDay(rec.at), rec.insurer || '보험사 미상', rec.customerName || '고객 미상'].join(' · ');
+    const ok = await askConfirm(
+      label + '\n이 청구 이력을 지울까요? 되돌릴 수 없습니다.' +
+      (rec.sheetSaved ? '\n(구글 시트에 저장된 기록은 그대로 남습니다.)' : ''),
+      { title: '청구 이력 삭제', okText: '삭제', cancelText: '취소', danger: true });
+    if (!ok) return;
+
+    // 확인창이 떠 있는 동안 목록이 바뀌었을 수 있으니 다시 찾아 지운다
+    const at = state.claimLog.findIndex((c) => c.id === id);
+    if (at < 0) { renderHistory(); return; }
+    const target = state.claimLog[at];
+    const fromSheet = target.source === 'sheet';
+
+    if (fromSheet) {
+      if (state.histHidden.indexOf(id) < 0) state.histHidden.push(id);
+      store.saveHistHidden();
+    } else {
+      state.claimLog.splice(at, 1);
+      store.saveClaims();
+    }
+    if (state.lastClaimId === id) state.lastClaimId = null;
+    renderHistory();
+    toast(fromSheet
+      ? '화면에서 감췄습니다. 시트 원본은 구글 시트에서 직접 지우세요.'
+      : (target.sheetSaved
+        ? '이 기기에서 삭제했습니다. 구글 시트 기록은 그대로입니다.'
+        : '청구 이력을 삭제했습니다.'), 3000);
+  }
+
+  async function clearLocalHistory() {
+    const n = state.claimLog.length;
+    if (!n) { toast('이 기기에 저장된 청구 이력이 없습니다.'); return; }
+    const sheetN = state.claimLog.filter((c) => c.sheetSaved).length;
+    const ok = await askConfirm(
+      '이 기기에 저장된 청구 이력 ' + n + '건을 모두 지울까요?\n' +
+      '고객 정보 ' + state.customers.length + '명은 그대로 남습니다.' +
+      (sheetN ? '\n(구글 시트에 저장된 ' + sheetN + '건도 그대로 남습니다.)' : ''),
+      { title: '이 기기 기록 비우기', okText: '모두 지우기', cancelText: '취소', danger: true });
+    if (!ok) return;
+
+    state.claimLog = [];
+    state.lastClaimId = null;
+    store.saveClaims();
+    renderHistory();
+    toast('이 기기 청구 이력 ' + n + '건을 비웠습니다. 고객 정보는 그대로입니다.', 3000);
   }
 
   /* 기존 청구 내용을 3단계 입력폼에 자동으로 채우기 */
@@ -3158,6 +3247,7 @@
     store.loadSettings();
     store.loadCustomers();
     store.loadClaims();
+    store.loadHistHidden();
     store.loadContractors();
     seedSamples();
     setLockIcon();
@@ -3212,6 +3302,7 @@
       state.hist.customerId = null;
       renderHistory();
     });
+    $('#histClearLocal').addEventListener('click', clearLocalHistory);
     $('#btnAddCustomer').addEventListener('click', () => {
       if (!isUnlocked()) { openUnlock(() => openCustomerModal(null)); return; }
       openCustomerModal(null);

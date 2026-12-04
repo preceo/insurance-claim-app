@@ -164,6 +164,10 @@ html, body {
 
 /* 대량 고객 검색 안내 */
 .list-count { margin: -4px 0 10px; font-size: 11.5px; color: var(--muted); }
+/* 청구이력 개수 줄 + 이 기기 기록 비우기 (v1.8.3) */
+.hist-countbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 10px; }
+.hist-countbar .list-count { margin: 0; flex: 1 1 auto; }
+.hist-countbar .btn { flex: 0 0 auto; }
 .list-label { margin: 2px 0 8px; font-size: 11.5px; font-weight: 700; color: #8a97a8; letter-spacing: .2px; }
 
 /* ===== 청구 이력 ===== */
@@ -185,6 +189,13 @@ html, body {
 }
 .hist-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .hist-top strong { font-size: 13px; color: var(--navy); font-variant-numeric: tabular-nums; }
+.hist-del {
+  flex: 0 0 auto; margin-left: auto; width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 9px; background: #f7f9fb;
+  color: #7d8b9c; font-size: 13px; line-height: 1; cursor: pointer;
+}
+.hist-del:hover, .hist-del:active { background: #fdecea; border-color: #f5c6c0; color: var(--danger); }
 .hist-ins { font-size: 12px; font-weight: 700; color: #33465c; }
 .hist-badge { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: #eef2f6; color: #55657a; }
 .hist-badge.local { background: #fff3e0; color: #9a6300; }
