@@ -74,6 +74,10 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
 - 하단 고정 버튼과 토스트가 홈 인디케이터·탭바에 가리지 않게 `env(safe-area-inset-bottom)` 여백을 더했습니다.
 - 미니앱에서 시트 저장이 중계 실패로 끝나면 GET 재시도를 하지 않습니다(이중 기록 방지). `👁 미리보기`는 새 창이 막힌 화면에서 PDF 저장으로 대신합니다.
 - 오피스 소스와 미니앱 폴더 동기화: `tools/sync_miniapp.sh` (런타임 파일만 복사 · `.git`·`README.md`·`apps_script.gs`·`tools/` 제외).
+- **피클 미니앱 폴더에는 `.pdf`·`.json` 을 담을 수 없습니다**(허용: css·js·ttf·png·jpg·svg·woff 등). 그래서 동기화 스크립트가 `templates/forms.json` → `templates/forms.js`, `templates/*.pdf` → `templates/*.b64.js` 로 **같은 바이트를 base64로 내장**합니다(총 15MB · 19개 · 제한 30MB/80개 이내). 앱은 `fetch` 가 실패할 때만 그 조각을 쓰므로(오피스는 항상 파일) 코드는 한 벌입니다.
+- 사용법: `bash downloads/claim-app-pilot/tools/sync_miniapp.sh` → `mini-app update <id> --file claimmate-miniapp/index.html --seen <marker>`
+- 검증 스크립트: `tools/v172_miniapp_verify.py`(미니앱 모드·웹 모드 분기, 시트 왕복, 확인창, localStorage), `tools/v172_live.py`(라이브 오피스 발행).
+- 알아두실 점: 미니앱은 브라우저 저장소가 오피스와 별개라 **Apps Script 웹앱 URL을 미니앱 ☁️에도 한 번 붙여넣어야** 합니다(같은 URL · 한 번만). 그 뒤로는 두 곳이 같은 시트를 읽고 씁니다.
 
 ## v1.7.1 변경 (2026-12-04, 보험사별 카드 전체 메뉴)
 
