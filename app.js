@@ -1,10 +1,11 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.6.1)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.7.0)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
    - v1.5: 구글 시트 연동 패널, 시트 고객 불러오기, 발행 시 자동 기록
    - v1.6: 첨부 사진 가장자리 조정(원근 보정·회전·스캔 보정) — crop.js
+   - v1.7: 여러 보험사 동시 선택(토글) → 한 번의 입력·서명·첨부로 보험사별 PDF 발행
    ============================================================ */
 (function () {
   'use strict';
@@ -14,7 +15,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.6.1';
+  const APP_VERSION = '1.7.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -24,7 +25,8 @@
   const state = {
     step: 1,
     templates: [],
-    template: null,
+    template: null,        // 대표 양식(선택한 첫 보험사) — 2~5단계 UI 기준
+    selectedIds: [],       // 선택한 보험사 id (선택 순서 유지)
     customers: [],
     selectedId: null,
     master: null,          // 잠금 해제 시에만 메모리에 보관
@@ -37,6 +39,7 @@
     pdfName: '',
     fontBytes: null,
     result: null,
+    results: [],           // 보험사별 발행 결과 [{ tpl, blob, name, pages, bytes, rec }]
     opts: {                // 1페이지 기재 옵션
       include: { company: false, dept: false, job: false, address: false },
       recipient: ['contractor'],   // contractor | insured | other
@@ -542,14 +545,15 @@
       return;
     }
     note.textContent = '시트에 기록될 치료구분: ' + (deriveTreatType() || '미지정') +
+      (selectedTemplates().length > 1 ? ' · 보험사별 ' + selectedTemplates().length + '건 기록' : '') +
       (state.settings.sheetAuto === false ? ' · 자동 저장 꺼짐 (아래 버튼으로 직접 저장)' : ' · 발행하면 자동으로 저장됩니다.');
   }
 
-  async function saveClaimToSheet(out, rec) {
+  async function saveClaimToSheet(out, rec, tplArg) {
     if (!sheetConnected()) return null;
     const cust = currentCustomer();
     if (!cust) return null;
-    const tpl = state.template || {};
+    const tpl = tplArg || state.template || {};
     const note = $('#sheetSaveNote');
     const payload = {
       action: 'saveClaim',
@@ -579,8 +583,8 @@
       if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
       if (rec) { rec.sheetSaved = true; store.saveClaims(); }
       const created = res.customer && res.customer.status === 'created';
-      if (note) note.textContent = '✅ 시트에 기록했습니다 · ' + (created ? '고객정보 새로 추가' : '고객정보 갱신') + ' · 청구이력 1건 추가';
-      toast('구글 시트에 기록했습니다.', 2400);
+      if (note) note.textContent = '✅ 시트에 기록했습니다 · ' + ((tpl.shortName || tpl.insurer) ? (tpl.shortName || tpl.insurer) + ' · ' : '') + (created ? '고객정보 새로 추가' : '고객정보 갱신') + ' · 청구이력 1건 추가';
+      toast('구글 시트에 기록했습니다.' + ((tpl.shortName || tpl.insurer) ? ' (' + (tpl.shortName || tpl.insurer) + ')' : ''), 2400);
       return res;
     } catch (e) {
       if (note) note.textContent = '⚠️ 시트 저장 실패 · ' + (e.message || e) + ' (인터넷·배포 설정을 확인하세요)';
@@ -592,9 +596,19 @@
   async function saveCurrentClaim() {
     if (!sheetConnected()) { toast('☁️ 구글 시트를 먼저 연결하세요.'); openSheetModal(); return; }
     if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
-    const rec = state.claimLog.find((c) => c.id === state.lastClaimId) || null;
-    if (rec && rec.sheetSaved) { toast('이 청구는 이미 시트에 기록되어 있습니다.', 2600); return; }
-    await saveClaimToSheet(state.result, rec);
+    // 보험사를 여러 곳 발행했으면 아직 기록되지 않은 보험사만 저장한다
+    const pending = state.results.filter((r) => r.rec && !r.rec.sheetSaved);
+    if (!pending.length) {
+      const rec = state.claimLog.find((c) => c.id === state.lastClaimId) || null;
+      if (rec && rec.sheetSaved) { toast('이 청구는 이미 시트에 기록되어 있습니다.', 2600); return; }
+      await saveClaimToSheet(state.result, rec);
+      return;
+    }
+    for (let i = 0; i < pending.length; i++) {
+      const r = pending[i];
+      if (state.results.length > 1) toast('시트에 기록 중… (' + (i + 1) + '/' + pending.length + ')', 1400);
+      await saveClaimToSheet(r, r.rec, r.tpl);
+    }
   }
 
   async function checkSheetOnLoad() {
@@ -646,34 +660,115 @@
     state.templates.forEach((t) => { t.pageIndex = t.pageIndex || 0; });
   }
 
+  /* ---------------- 보험사 선택 (복수 토글) ---------------- */
+  function selectedTemplates() {
+    const list = state.selectedIds
+      .map((id) => state.templates.find((t) => t.id === id))
+      .filter(Boolean);
+    if (!list.length && state.template) return [state.template];
+    return list;
+  }
+  function selectedNames() {
+    return selectedTemplates().map((t) => t.shortName || t.insurer);
+  }
+  /* 여러 보험사를 골라도 2~5단계 칩이 빠지는 곳 없이 보이도록 체크 항목을 합친다.
+     보험사마다 같은 뜻을 다른 코드로 쓰므로(진단 vs 진단비) 표시 이름 기준으로 중복을 걷어낸다. */
+  function mergedChecks() {
+    const out = {};
+    const seen = {};
+    selectedTemplates().forEach((t) => {
+      Object.keys(t.checks || {}).forEach((g) => {
+        const map = t.checks[g] || {};
+        out[g] = out[g] || {};
+        Object.keys(map).forEach((v) => {
+          const lab = g + '|' + (CHIP_LABEL[v] || v);
+          if (seen[lab]) return;
+          seen[lab] = true;
+          out[g][v] = map[v];
+        });
+      });
+    });
+    return out;
+  }
+  /* 고른 값(코드)을 해당 보험사 양식의 같은 칸으로 옮긴다 */
+  function resolveCheckValue(tpl, group, val) {
+    if (!val) return null;
+    const map = ((tpl && tpl.checks) || {})[group] || {};
+    if (map[val]) return val;
+    const want = CHIP_LABEL[val] || val;
+    return Object.keys(map).find((k) => (CHIP_LABEL[k] || k) === want) || null;
+  }
+  function mergedOptionalFields() {
+    const seen = {};
+    const out = [];
+    selectedTemplates().forEach((t) => {
+      (t.optionalFields || []).forEach((k) => { if (!seen[k]) { seen[k] = true; out.push(k); } });
+    });
+    return out;
+  }
+
   function renderInsurers() {
     const box = $('#insurerList');
     box.innerHTML = '';
+    const multi = state.selectedIds.length > 1;
     state.templates.forEach((t) => {
+      const idx = state.selectedIds.indexOf(t.id);
       const card = document.createElement('button');
-      card.className = 'insurer-card' + (state.template && state.template.id === t.id ? ' selected' : '');
+      card.className = 'insurer-card' + (idx >= 0 ? ' selected' : '') + (multi ? ' multi' : '');
       card.dataset.id = t.id;
+      card.setAttribute('aria-pressed', idx >= 0 ? 'true' : 'false');
       card.innerHTML =
         '<div class="insurer-logo" style="background:' + (t.accent || '#0e7c66') + '">' +
         (t.insurer || '').slice(0, 2) + '</div>' +
         '<div class="insurer-body"><strong>' + esc(t.shortName || t.insurer) + '</strong>' +
         '<span>' + esc(t.title || '') + '</span>' +
         '<em class="insurer-fax">' + (t.fax ? '팩스 ' + esc(t.fax) : '팩스번호 확인 필요') + '</em></div>' +
-        '<div class="insurer-check">✓</div>';
-      card.addEventListener('click', () => selectTemplate(t));
+        '<div class="insurer-check">' + (idx >= 0 && multi ? String(idx + 1) : '✓') + '</div>';
+      card.addEventListener('click', () => toggleTemplate(t));
       box.appendChild(card);
     });
+    renderSelectBar();
   }
 
-  function selectTemplate(t) {
-    state.template = t;
+  function renderSelectBar() {
+    const bar = $('#selBar');
+    if (!bar) return;
+    const names = selectedNames();
+    bar.classList.toggle('hidden', !names.length);
+    if (!names.length) return;
+    const n = names.length;
+    $('#selCount').textContent = n + '곳 선택';
+    $('#selNames').textContent = names.join(' · ') + (n > 1 ? ' — 보험사별 청구서를 한 번에 만듭니다' : '');
+    $('#selClear').classList.toggle('hidden', !n);
+  }
+
+  function toggleTemplate(t) {
+    const i = state.selectedIds.indexOf(t.id);
+    if (i >= 0) state.selectedIds.splice(i, 1);
+    else state.selectedIds.push(t.id);
+    // 대표 양식은 선택 순서의 첫 보험사
+    const first = selectedTemplates()[0] || null;
+    const primaryChanged = (state.template && state.template.id) !== (first && first.id);
+    state.template = first;
     if ($('#faxBox')) $('#faxBox').classList.add('hidden');
+    // 선택이 바뀌면 지난 발행 결과는 현재 선택과 맞지 않으므로 접어 둔다
+    clearResults();
+    if (primaryChanged) initConsentForTemplate();
+    renderInsurers();
+    renderChips();
+    renderCustomerLine();
+    updateNextState();
+  }
+
+  function clearSelection() {
+    state.selectedIds = [];
+    state.template = null;
+    clearResults();
     initConsentForTemplate();
     renderInsurers();
     renderChips();
     renderCustomerLine();
     updateNextState();
-    go(2);
   }
 
   /* ---------------- 고객 ---------------- */
@@ -825,8 +920,10 @@
     const c = currentCustomer();
     const line = $('#selectedCustomerLine');
     if (line) {
+      const names = selectedNames();
       line.textContent = c
-        ? c.name + ' · ' + maskRrn(rrnOf(c) || '') + ' · ' + (state.template ? state.template.insurer : '')
+        ? c.name + ' · ' + maskRrn(rrnOf(c) || '') + ' · ' +
+          (names.length ? names.join(' · ') + (names.length > 1 ? ' (' + names.length + '곳)' : '') : '')
         : '2단계에서 고객을 먼저 선택하세요.';
     }
   }
@@ -897,8 +994,8 @@
   }
 
   /* 발행 직후 청구 이력 자동 저장 (localStorage + 연결 시 시트) */
-  function recordClaim(out) {
-    const tpl = state.template;
+  function recordClaim(out, tplArg) {
+    const tpl = tplArg || state.template;
     const cust = currentCustomer();
     if (!tpl || !cust) return null;
     const cov = state.claims.claimCoverage;
@@ -942,7 +1039,6 @@
     if (state.hist.open) renderHistory();
     return rec;
   }
-
   function openHistory(customerId) {
     state.hist.customerId = customerId || null;
     state.hist.q = '';
@@ -1047,11 +1143,14 @@
     if (!tpl) { toast((rec.insurer || '해당') + ' 양식이 없습니다.'); return; }
 
     state.template = tpl;
+    state.selectedIds = [tpl.id];
     state.selectedId = cust.id;
+    clearResults();
 
     const checks = tpl.checks || {};
-    const pickOne = (group, val) => (val && checks[group] && checks[group][val]) ? val : null;
+    const pickOne = (group, val) => (val && checks[group]) ? resolveCheckValue(tpl, group, val) : null;
     const cov = (Array.isArray(rec.coverage) ? rec.coverage : String(rec.coverage || '').split(/\s*,\s*/))
+      .map((v) => resolveCheckValue(tpl, 'claimCoverage', v))
       .filter((v) => v && checks.claimCoverage && checks.claimCoverage[v]);
     // 재청구는 같은 사고의 추가 청구가 기본
     const nextKind = (checks.claimKind && checks.claimKind['추가']) ? '추가'
@@ -1199,7 +1298,7 @@
   ];
 
   function renderChips() {
-    const checks = (state.template && state.template.checks) || {};
+    const checks = mergedChecks();
     CHIP_GROUP.forEach((g) => {
       const box = $(g.el);
       if (!box) return;
@@ -1559,8 +1658,8 @@
     });
   }
 
-  async function buildPdf() {
-    const tpl = state.template;
+  async function buildPdf(tplArg) {
+    const tpl = tplArg || state.template;
     const cust = currentCustomer();
     if (!tpl) throw new Error('보험사를 선택하세요.');
     if (!cust) throw new Error('고객을 선택하세요.');
@@ -1764,7 +1863,10 @@
       }
       let size = f.size || 10;
       size = fitSize(font, val, size, f.maxWidth);
-      page.drawText(val, { x: f.x, y: baseY, size, font, color: ink });
+      // align:'center' + cx — 칸의 가로 중심에 맞춰 적는다 (메리츠 4p 성명 등)
+      let tx = f.x == null ? 0 : f.x;
+      if (f.align === 'center' && f.cx != null) tx = f.cx - font.widthOfTextAtSize(val, size) / 2;
+      page.drawText(val, { x: tx, y: baseY, size, font, color: ink });
     }
 
     // 체크 표시 — 좌표는 [x, y] 또는 { x, y, page, size } (page는 0부터)
@@ -1786,7 +1888,10 @@
       const set = state.claims[group];
       const vals = Array.isArray(set) ? set : (set ? [set] : []);
       const map = (tpl.checks || {})[group] || {};
-      vals.forEach((v) => drawCheck(map[v]));
+      vals.forEach((v) => {
+        const key = resolveCheckValue(tpl, group, v);
+        drawCheck(key ? map[key] : null);
+      });
     });
 
     // 보상안내 받으실 분(보험계약자 / 피보험자 / 기타)
@@ -1872,7 +1977,8 @@
   /* ---------------- 발행 ---------------- */
   async function generate() {
     const btn = $('#btnGenerate');
-    if (!state.template) { toast('보험사를 선택하세요.'); go(1); return; }
+    const tpls = selectedTemplates();
+    if (!tpls.length) { toast('보험사를 선택하세요.'); go(1); return; }
     if (!currentCustomer()) { toast('고객을 선택하세요.'); go(2); return; }
     if (!isUnlocked()) {
       ensureUnlocked(generate);
@@ -1881,38 +1987,149 @@
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '⏳ 만드는 중…';
+    clearResults();
     try {
-      const out = await buildPdf();
-      state.pdfBlob = out.blob;
-      state.pdfName = out.name;
-      const url = URL.createObjectURL(out.blob);
-      $('#btnDownload').href = url;
-      $('#btnDownload').download = out.name;
+      const made = [];
+      for (let i = 0; i < tpls.length; i++) {
+        const tpl = tpls[i];
+        btn.textContent = tpls.length > 1
+          ? '⏳ ' + (i + 1) + '/' + tpls.length + ' ' + (tpl.shortName || tpl.insurer) + ' 만드는 중…'
+          : '⏳ 만드는 중…';
+        const out = await buildPdf(tpl);
+        out.tpl = tpl;
+        out.url = URL.createObjectURL(out.blob);
+        out.rec = recordClaim(out, tpl);
+        made.push(out);
+      }
+      state.results = made;
+      state.result = made[0];
+      state.pdfBlob = made[0].blob;
+      state.pdfName = made[0].name;
+      renderResults();
       $('#resultBox').classList.remove('hidden');
-      $('#resultTitle').textContent = '청구서가 완성되었습니다';
-      $('#resultMeta').textContent =
-        out.name + ' · ' + out.pages + '페이지 · ' + fmtSize(out.bytes);
       $('#driveStatus').textContent = '';
-      state.result = out;
       renderFaxBox();
-      const rec = recordClaim(out);
       const autoSave = $('#chkSheetAuto') ? $('#chkSheetAuto').checked : (state.settings.sheetAuto !== false);
-      if (sheetConnected() && autoSave) saveClaimToSheet(out, rec);
-      toast('청구서 PDF를 만들었습니다. 청구이력에 자동 저장했습니다.', 2600);
-      $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      toast(made.length > 1
+        ? made.length + '개 보험사 청구서를 만들었습니다. 청구이력에 자동 저장했습니다.'
+        : '청구서 PDF를 만들었습니다. 청구이력에 자동 저장했습니다.', 2600);
+      if (sheetConnected() && autoSave) {
+        const note = $('#sheetSaveNote');
+        for (let i = 0; i < made.length; i++) {
+          if (made.length > 1 && note) note.textContent = '☁️ 구글 시트에 저장하는 중… (' + (i + 1) + '/' + made.length + ') ' + (made[i].tpl.shortName || made[i].tpl.insurer);
+          await saveClaimToSheet(made[i], made[i].rec, made[i].tpl);
+        }
+        if (made.length > 1 && note) {
+          const okCount = made.filter((r) => r.rec && r.rec.sheetSaved).length;
+          note.textContent = okCount === made.length
+            ? '✅ 시트에 보험사별로 ' + made.length + '건 기록했습니다 · 고객정보 1건 갱신'
+            : '⚠️ 시트 기록 ' + okCount + '/' + made.length + '건만 성공했습니다. [시트에 기록 저장]을 다시 눌러 주세요.';
+        }
+      }
     } catch (e) {
       console.error(e);
       toast('생성 실패: ' + (e.message || e));
+      if (state.results.length) { renderResults(); $('#resultBox').classList.remove('hidden'); }
     } finally {
       btn.disabled = false;
       btn.textContent = old;
     }
   }
 
+  /* ---------------- 발행 결과 (보험사별 카드) ---------------- */
+  function clearResults() {
+    state.results.forEach((r) => { if (r.url) URL.revokeObjectURL(r.url); });
+    state.results = [];
+    const cards = $('#resultCards');
+    if (cards) cards.innerHTML = '';
+    if ($('#resultBox')) $('#resultBox').classList.add('hidden');
+  }
+
+  function renderResults() {
+    const list = state.results;
+    const wrap = $('#resultCards');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const multi = list.length > 1;
+    $('#resultTitle').textContent = multi
+      ? '청구서 ' + list.length + '부가 완성되었습니다'
+      : '청구서가 완성되었습니다';
+    $('#resultMeta').textContent = multi
+      ? list.map((r) => r.tpl.shortName || r.tpl.insurer).join(' · ') +
+        ' · 보험사별로 따로 저장하거나 아래 [전체 PDF 한 번에 저장]을 누르세요.'
+      : (list[0].name + ' · ' + list[0].pages + '페이지 · ' + fmtSize(list[0].bytes));
+    list.forEach((r, i) => {
+      if (!multi) return;   // 1곳만 골랐을 때는 예전 화면 그대로
+      const t = r.tpl || {};
+      const card = document.createElement('div');
+      card.className = 'res-card';
+      card.innerHTML =
+        '<div class="res-top">' +
+          '<div class="res-logo" style="background:' + (t.accent || '#0e7c66') + '">' +
+            esc((t.insurer || '').slice(0, 2)) + '</div>' +
+          '<div class="res-body"><strong>' + esc(t.shortName || t.insurer || '보험사') + '</strong>' +
+            '<span class="res-file">' + esc(r.name) + '</span>' +
+            '<span class="res-meta">' + r.pages + '페이지 · ' + fmtSize(r.bytes) +
+              (t.fax ? ' · 📠 ' + esc(t.fax) : '') + '</span></div>' +
+        '</div>' +
+        '<div class="res-actions">' +
+          '<a class="btn btn-primary btn-sm" href="' + r.url + '" download="' + esc(r.name) + '">저장</a>' +
+          '<button class="btn btn-ghost btn-sm" data-act="preview" data-i="' + i + '">👁 미리보기</button>' +
+          (t.fax ? '<button class="btn btn-ghost btn-sm" data-act="fax" data-i="' + i + '">📠 팩스 복사</button>' : '') +
+        '</div>';
+      wrap.appendChild(card);
+    });
+    const dl = $('#btnDownload');
+    if (dl) {
+      dl.textContent = multi ? '⬇️ 전체 PDF 한 번에 저장' : '다운로드';
+      dl.href = list[0].url;
+      dl.download = list[0].name;
+      dl.classList.toggle('btn-wide', multi);
+    }
+    if ($('#btnPreview')) $('#btnPreview').classList.toggle('hidden', multi);
+    if ($('#btnShare')) $('#btnShare').textContent = multi
+      ? '📤 공유(' + (list[0].tpl.shortName || list[0].tpl.insurer) + ')'
+      : '📤 공유(모바일팩스)';
+    $('#driveStatus').textContent = '';
+  }
+
+  function saveResultAt(i) {
+    const r = state.results[i];
+    if (!r) return;
+    const a = document.createElement('a');
+    a.href = r.url;
+    a.download = r.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function saveAllResults(e) {
+    if (state.results.length < 2) return; // 1개는 링크 기본 동작
+    if (e) e.preventDefault();
+    for (let i = 0; i < state.results.length; i++) {
+      saveResultAt(i);
+      await new Promise((r) => setTimeout(r, 420));
+    }
+    toast(state.results.length + '부를 저장했습니다. 브라우저가 여러 파일 저장을 물으면 허용해 주세요.', 3600);
+  }
+
+  function againWithOtherInsurer() {
+    if (!state.results.length) { go(1); return; }
+    go(1);
+    toast('입력한 내용은 그대로입니다. 보험사를 바꿔 다시 발행하세요.', 3200);
+  }
+
   async function sharePdf() {
     if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
-    const fax = (state.template && state.template.fax) || '';
-    const faxName = (state.template && (state.template.shortName || state.template.insurer)) || '보험사';
+    const primary = state.results[0] || state.result;
+    const tpl = (primary && primary.tpl) || state.template || {};
+    if (state.results.length > 1) {
+      toast((tpl.shortName || tpl.insurer || '') + ' 1부만 공유합니다. 다른 보험사는 카드의 [저장] 후 보내세요.', 3200);
+    }
+    const fax = tpl.fax || '';
+    const faxName = tpl.shortName || tpl.insurer || '보험사';
     // 공유 창을 띄우기 전에 팩스번호를 클립보드에 복사해 바로 붙여넣을 수 있게 한다
     if (fax) {
       const ok = await copyText(fax);
@@ -1959,7 +2176,9 @@
   function renderFaxBox() {
     const box = $('#faxBox');
     if (!box) return;
-    const t = state.template || {};
+    // 보험사를 여러 곳 발행했으면 카드마다 팩스번호가 보이므로 큰 팩스 상자는 접는다
+    if (state.results.length > 1) { box.classList.add('hidden'); return; }
+    const t = (state.results[0] && state.results[0].tpl) || state.template || {};
     const name = t.shortName || t.insurer || '';
     const fax = t.fax || '';
     if (!fax) {
@@ -1972,7 +2191,7 @@
     $('#faxNote').textContent = t.faxNote || '이 번호는 보험사 사정으로 바뀔 수 있습니다. 보내기 전 고객센터에서 확인하세요.';
   }
   async function copyFax() {
-    const t = state.template || {};
+    const t = (state.results[0] && state.results[0].tpl) || state.template || {};
     const fax = t.fax || '';
     if (!fax) { toast('이 보험사의 팩스번호가 등록되어 있지 않습니다.'); return; }
     const ok = await copyText(fax);
@@ -1992,12 +2211,14 @@
 
   function renderSummary() {
     const c = currentCustomer();
-    const t = state.template;
+    const tpls = selectedTemplates();
+    const t = tpls[0] || state.template;
+    const multi = tpls.length > 1;
     const cov = state.claims.claimCoverage;
     const covText = (Array.isArray(cov) ? cov : (cov ? [cov] : [])).map((v) => CHIP_LABEL[v] || v).join(', ') || '—';
     const recText = (state.opts.recipient || []).map((k) => RECIPIENT_LABEL[k]).join(', ') || '—';
     const incKeys = Object.keys(state.opts.include).filter((k) => state.opts.include[k]);
-    const incText = (t && t.optionalFields && t.optionalFields.length)
+    const incText = mergedOptionalFields().length
       ? (incKeys.length ? incKeys.map((k) => INCLUDE_LABEL[k]).join(', ') : '회사·부서·직업·주소 생략')
       : '해당 없음';
     const signText = state.signature
@@ -2005,7 +2226,9 @@
       : '미등록';
     const markCount = consentMarkCount();
     const rows = [
-      ['보험사', t ? t.insurer + ' · ' + t.title : '—'],
+      ['보험사', multi
+        ? selectedNames().join(' · ') + ' (' + tpls.length + '곳)'
+        : (t ? t.insurer + ' · ' + t.title : '—')],
       ['고객', c ? c.name + ' (' + maskRrn(isUnlocked() ? rrnOf(c) : '') + ')' : '—'],
       ['사고일', ($('#fAccidentDate').value || '—') + ($('#fAccidentTime').value ? ' ' + $('#fAccidentTime').value : '')],
       ['청구 담보', covText],
@@ -2013,10 +2236,14 @@
       ['수령 계좌', state.opts.accountMode === 'auto' ? '자동이체계좌 요청' : '계좌 직접 입력'],
       ['1페이지 기재', incText],
       ['서명', signText],
-      ['상세 동의서', markCount ? '동의함 ' + markCount + '곳 체크' : '체크하지 않음'],
+      ['상세 동의서', multi
+        ? (state.consent.all ? '보험사별 동의함 체크' : '체크하지 않음')
+        : (markCount ? '동의함 ' + markCount + '곳 체크' : '체크하지 않음')],
       ['첨부', state.attachments.length ? state.attachments.length + '건' : '없음'],
-      ['출력 구성', (t && t.keepPages ? t.keepPages.length + '페이지' : '—') +
-        (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')]
+      ['출력 구성', multi
+        ? '보험사별 청구서 ' + tpls.length + '부' + (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')
+        : (t && t.keepPages ? t.keepPages.length + '페이지' : '—') +
+          (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')]
     ];
     $('#summaryBox').innerHTML = rows.map((r) =>
       '<div class="summary-row"><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join('');
@@ -2031,7 +2258,7 @@
     });
     renderConsent();
     const box = $('#includeBox');
-    if (box) box.classList.toggle('hidden', !(state.template && (state.template.optionalFields || []).length));
+    if (box) box.classList.toggle('hidden', !mergedOptionalFields().length);
   }
 
   function renderConsent() {
@@ -2133,6 +2360,7 @@
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
     if (state.step === 2) renderCustomers();
+    if (state.step === 1) renderInsurers();
     if (state.step === 4) { pad.resize(); if (!state.opts.beneficiarySame) pad2.resize(); }
     updateNextState();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2141,7 +2369,7 @@
   function updateNextState() {
     const btn = $('#btnNext');
     let ok = true;
-    if (state.step === 1) ok = !!state.template;
+    if (state.step === 1) ok = selectedTemplates().length > 0;
     if (state.step === 2) ok = !!state.selectedId;
     if (state.step === 6) ok = true;
     btn.disabled = !ok;
@@ -2149,7 +2377,7 @@
   }
 
   function next() {
-    if (state.step === 1 && !state.template) { toast('보험사를 선택하세요.'); return; }
+    if (state.step === 1 && !selectedTemplates().length) { toast('보험사를 선택하세요.'); return; }
     if (state.step === 2 && !state.selectedId) { toast('고객을 선택하세요.'); return; }
     if (state.step === 6) { go(1); return; }
     if (state.step === 5 && !state.attachments.length) {
@@ -2234,7 +2462,7 @@
     $('#btnPrev').addEventListener('click', () => go(state.step - 1));
     $$('.step').forEach((s) => s.addEventListener('click', () => {
       const n = Number(s.dataset.step);
-      if (n === 1 || state.template) go(n);
+      if (n === 1 || selectedTemplates().length) go(n);
       else toast('먼저 보험사를 선택하세요.');
     }));
     $('#btnUnlock').addEventListener('click', () => openUnlock());
@@ -2352,9 +2580,32 @@
     $('#btnFaxCopy').addEventListener('click', copyFax);
     $('#btnPreview').addEventListener('click', () => {
       if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
-      const url = URL.createObjectURL(state.pdfBlob);
+      const url = (state.results[0] && state.results[0].url) || URL.createObjectURL(state.pdfBlob);
       window.open(url, '_blank');
     });
+
+    // 여러 보험사 발행 결과 — 카드별 미리보기·팩스 복사, 전체 저장, 추가 작성
+    $('#btnDownload').addEventListener('click', saveAllResults);
+    $('#btnAgain').addEventListener('click', againWithOtherInsurer);
+    $('#resultCards').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-act]');
+      if (!btn) return;
+      const i = Number(btn.dataset.i);
+      const r = state.results[i];
+      if (!r) return;
+      if (btn.dataset.act === 'preview') {
+        window.open(r.url, '_blank');
+      } else if (btn.dataset.act === 'fax') {
+        const fax = (r.tpl && r.tpl.fax) || '';
+        if (!fax) return;
+        copyText(fax).then((ok) => toast(ok
+          ? (r.tpl.shortName || r.tpl.insurer) + ' : ' + fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요'
+          : '복사가 안 되면 화면의 번호를 직접 입력하세요', 3600));
+      }
+    });
+
+    const selClear = $('#selClear');
+    if (selClear) selClear.addEventListener('click', clearSelection);
 
     // 청구 입력 → 요약 갱신
     ['#fAccidentDate', '#fAccidentTime', '#fDiagnosis', '#fHospital', '#fPlace', '#fDetail',

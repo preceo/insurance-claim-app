@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 보험금 청구</title>
-<link rel="stylesheet" href="styles.css?v=1.6.1" />
+<link rel="stylesheet" href="styles.css?v=1.7.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -43,11 +43,20 @@
     <!-- ===== 1. 보험사 선택 ===== -->
     <section class="panel" data-panel="1">
       <h2 class="panel-title">보험사를 선택하세요</h2>
-      <p class="panel-sub">공식 청구서 양식에 자동으로 기재됩니다.</p>
+      <p class="panel-sub">여러 보험사를 함께 선택하면 한 번의 입력·서명·첨부로 <b>보험사별 청구서</b>를 만들어 드립니다.</p>
+
+      <div id="selBar" class="sel-bar hidden">
+        <div class="sel-bar-body">
+          <strong id="selCount">1곳 선택</strong>
+          <span id="selNames"></span>
+        </div>
+        <button id="selClear" class="btn btn-ghost btn-sm">선택 해제</button>
+      </div>
+
       <div id="insurerList" class="insurer-list"></div>
       <div class="note-box">
         <strong>양식 안내</strong>
-        <p>손해보험사 <b>11곳</b>의 공식 청구서 양식을 탑재했습니다. 보험사를 고르면 그 양식에 맞춰 기재되고, 발행 화면에 그 보험사 <b>청구 팩스번호</b>가 함께 표시됩니다.</p>
+        <p>손해보험사 <b>11곳</b>의 공식 청구서 양식을 탑재했습니다. 보험사를 고르면 그 양식에 맞춰 기재되고, 발행 화면에 그 보험사 <b>청구 팩스번호</b>가 함께 표시됩니다. 여러 곳을 고르면 선택한 순서대로 <b>보험사별 PDF</b>가 각각 만들어집니다.</p>
       </div>
     </section>
 
@@ -306,11 +315,15 @@
             <p id="resultMeta"></p>
           </div>
         </div>
+
+        <div id="resultCards" class="result-cards"></div>
+
         <div class="result-actions">
           <a id="btnDownload" class="btn btn-primary" download>다운로드</a>
           <button id="btnShare" class="btn btn-ghost">📤 공유(모바일팩스)</button>
           <button id="btnDrive" class="btn btn-ghost">☁️ 시트에 기록 저장</button>
           <button id="btnPreview" class="btn btn-ghost">👁 미리보기</button>
+          <button id="btnAgain" class="btn btn-ghost btn-again">✏️ 입력 내용 유지하고 다른 보험사 추가 작성</button>
         </div>
 
         <div id="faxBox" class="fax-box hidden">
@@ -430,7 +443,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.6.1 · 손해보험 11개사 · 구글 시트 연동 · 가장자리 자동 맞춤 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.7.0 · 손해보험 11개사 · 여러 보험사 동시 발행 · 구글 시트 연동 · 가장자리 자동 맞춤 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -548,7 +561,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.6.1"></script>
-<script src="app.js?v=1.6.1"></script>
+<script src="crop.js?v=1.7.0"></script>
+<script src="app.js?v=1.7.0"></script>
 </body>
 </html>
