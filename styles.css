@@ -441,3 +441,4 @@ html, body {
 .imp-name { font-size: 15px; font-weight: 800; color: var(--ink); }
 .imp-meta { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
 .imp-go { font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+.settings-sheet .btn { white-space: nowrap; flex: 0 0 auto; }
