@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.4.1';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -1217,6 +1217,7 @@
       bank: autoAccount ? '' : $('#fBank').value.trim(),
       account: autoAccount ? '' : $('#fAccount').value.trim(),
       holder: autoAccount ? '' : ($('#fHolder').value.trim() || cust.name),
+      accidentDateText: dateParts.y + '. ' + Number(dateParts.m) + '. ' + Number(dateParts.d) + '.',
       signName: cust.name,
       signName5: cust.name,
       beneficiaryName: beneficiaryName,

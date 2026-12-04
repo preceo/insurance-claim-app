@@ -956,43 +956,49 @@
     "accidentDate": {
      "y": 405.6,
      "size": 10,
-     "align": "right",
+     "align": "center",
      "yearDigits": 2,
      "parts": {
-      "year": 140.0,
-      "month": 190.0,
-      "day": 244.0,
-      "hour": 300.0
+      "year": 123.6,
+      "month": 172.0,
+      "day": 224.0,
+      "hour": 280.0
      }
     },
     "hospital": {
-     "x": 375.0,
-     "y": 462.0,
+     "x": 384.0,
+     "y": 459.0,
      "size": 9,
-     "maxWidth": 200
+     "maxWidth": 176,
+     "cover": {
+      "x": 382.0,
+      "y": 447.0,
+      "w": 182.0,
+      "h": 20.0
+     }
     },
     "detail": {
-     "x": 80.0,
-     "y": 458.0,
-     "size": 9,
-     "maxWidth": 248,
-     "lineHeight": 11.0,
+     "x": 84.0,
+     "y": 457.0,
+     "size": 8.5,
+     "maxWidth": 242,
+     "lineHeight": 9.3,
      "lines": 2,
      "cover": {
-      "x": 78.0,
-      "y": 443.0,
-      "w": 252.0,
-      "h": 42.0
+      "x": 82.0,
+      "y": 442.0,
+      "w": 248.0,
+      "h": 29.0
      }
     },
     "bank": {
-     "x": 85.0,
+     "x": 91,
      "y": 627.0,
      "size": 10,
      "maxWidth": 104
     },
     "account": {
-     "x": 235.0,
+     "x": 244,
      "y": 627.0,
      "size": 10,
      "maxWidth": 196
@@ -1004,14 +1010,14 @@
      "maxWidth": 112
     },
     "writeDate": {
-     "y": 712.4,
+     "y": 713.0,
      "size": 10,
-     "align": "right",
+     "align": "center",
      "yearDigits": 2,
      "parts": {
-      "year": 140.0,
-      "month": 184.0,
-      "day": 230.0
+      "year": 124.8,
+      "month": 169.0,
+      "day": 213.5
      }
     },
     "signName": {
@@ -1027,10 +1033,10 @@
      }
     },
     "signature": {
-     "x": 540.0,
-     "y": 696.0,
-     "w": 48.0,
-     "h": 24.0
+     "x": 541.0,
+     "y": 702.0,
+     "w": 24,
+     "h": 17
     }
    },
    "checks": {
@@ -2577,26 +2583,26 @@
      "align": "center",
      "parts": {
       "year": [
-       109.6,
-       131.7,
-       148.9,
-       166.1
+       117.3,
+       136.3,
+       155.3,
+       174.3
       ],
       "month": [
-       191.7,
-       217.3
+       203.5,
+       224.2
       ],
       "day": [
-       242.5,
-       267.6
+       254.6,
+       275.1
       ],
       "hour": [
-       296.0,
-       324.4
+       306.9,
+       330.5
       ],
       "minute": [
-       350.1,
-       375.8
+       362.5,
+       383.0
       ]
      }
     },
@@ -2621,22 +2627,22 @@
      "maxWidth": 194
     },
     "hospital": {
-     "x": 362,
+     "x": 370,
      "y": 529.0,
      "size": 8.5,
-     "maxWidth": 68,
+     "maxWidth": 82,
      "dept": {
-      "x": 456,
+      "x": 459,
       "y": 529.0,
       "size": 8.5,
-      "maxWidth": 88
+      "maxWidth": 72
      }
     },
     "bank": {
-     "x": 160,
+     "x": 110,
      "y": 597.0,
      "size": 9.5,
-     "maxWidth": 45
+     "maxWidth": 48
     },
     "account": {
      "type": "digits",
@@ -2664,10 +2670,10 @@
      "from": "account"
     },
     "holder": {
-     "x": 275,
+     "x": 212,
      "y": 597.0,
      "size": 9.5,
-     "maxWidth": 70
+     "maxWidth": 58
     },
     "writeDate": {
      "y": 713.0,
@@ -2720,7 +2726,84 @@
      ]
     }
    },
-   "consentChecks": [],
+   "consentChecks": [
+    {
+     "page": 1,
+     "group": "2p",
+     "label": "2p 동의",
+     "size": 15,
+     "boxes": [
+      [
+       500.1,
+       495.7
+      ],
+      [
+       500.1,
+       601.6
+      ],
+      [
+       500.1,
+       729.7
+      ]
+     ]
+    },
+    {
+     "page": 2,
+     "group": "3p",
+     "label": "3p 동의",
+     "size": 15,
+     "boxes": [
+      [
+       490.5,
+       521.9
+      ],
+      [
+       490.5,
+       619.1
+      ],
+      [
+       490.5,
+       727.6
+      ]
+     ]
+    },
+    {
+     "page": 3,
+     "group": "4p",
+     "label": "4p 동의",
+     "size": 15,
+     "boxes": [
+      [
+       500.8,
+       593.3
+      ],
+      [
+       500.7,
+       731.9
+      ]
+     ]
+    },
+    {
+     "page": 4,
+     "group": "5p",
+     "label": "5p 동의",
+     "size": 15,
+     "boxes": [
+      [
+       499.8,
+       333.8
+      ],
+      [
+       499.9,
+       436.3
+      ],
+      [
+       499.8,
+       629.6
+      ]
+     ]
+    }
+   ],
    "notes": [
     "1~5페이지만 출력합니다(청구서 1p + 동의서 2~5p). 6p 지급절차·7~8p 안내는 제외합니다.",
     "주민번호(13칸)·휴대전화(11칸)·계좌번호(17칸)·사고일시 칸에 한 글자씩 기재합니다.",
@@ -2747,7 +2830,7 @@
    "fax": "0504-3764-0765",
    "faxNote": "하나손해보험 청구 팩스(300만원 이하). 공식 안내·지자체 안내 공통 확인.",
    "checkCenter": true,
-   "checkSize": 11,
+   "checkSize": 9,
    "source": {
     "url": "https://www.hanainsure.co.kr/",
     "note": "하나손해보험 공식 보험금청구서 2026-12-03판",
@@ -2758,110 +2841,192 @@
    ],
    "fields": {
     "name": {
-     "x": 134,
-     "y": 189,
+     "x": 146,
+     "y": 189.7,
      "size": 10,
-     "maxWidth": 100
+     "maxWidth": 132
     },
     "rrn": {
-     "x": 346,
-     "y": 189,
+     "x": 358,
+     "y": 189.7,
      "size": 10,
-     "maxWidth": 170
-    },
-    "contractorName": {
-     "x": 134,
-     "y": 241,
-     "size": 10,
-     "maxWidth": 100
+     "maxWidth": 190
     },
     "job": {
-     "x": 134,
-     "y": 206,
+     "x": 146,
+     "y": 207.1,
      "size": 9,
-     "maxWidth": 90
+     "maxWidth": 60
     },
-    "hospital": {
-     "x": 95,
-     "y": 406,
-     "size": 9,
+    "contractorName": {
+     "x": 146,
+     "y": 241.8,
+     "size": 10,
+     "maxWidth": 132
+    },
+    "phone": {
+     "x": 358,
+     "y": 241.8,
+     "size": 10,
      "maxWidth": 180
     },
-    "diagnosis": {
-     "x": 320,
-     "y": 406,
+    "accidentDateText": {
+     "x": 106,
+     "y": 372.0,
      "size": 9,
-     "maxWidth": 140
+     "maxWidth": 150
+    },
+    "accidentPlace": {
+     "x": 344,
+     "y": 372.0,
+     "size": 9,
+     "maxWidth": 215
     },
     "detail": {
-     "x": 60,
-     "y": 430,
-     "size": 8,
-     "maxWidth": 480,
-     "lines": 2,
-     "lineHeight": 10
-    },
-    "bank": {
-     "x": 340,
-     "y": 512,
+     "x": 103,
+     "y": 389.2,
      "size": 9,
-     "maxWidth": 110
+     "maxWidth": 456,
+     "lines": 1
+    },
+    "hospital": {
+     "x": 103,
+     "y": 406.6,
+     "size": 9,
+     "maxWidth": 160
+    },
+    "diagnosis": {
+     "x": 344,
+     "y": 406.6,
+     "size": 9,
+     "maxWidth": 216
     },
     "account": {
-     "x": 130,
-     "y": 492,
+     "x": 148,
+     "y": 513.2,
      "size": 9,
-     "maxWidth": 170
+     "maxWidth": 160
+    },
+    "bank": {
+     "x": 346,
+     "y": 513.2,
+     "size": 9,
+     "maxWidth": 100
     },
     "holder": {
-     "x": 230,
-     "y": 576,
+     "x": 488,
+     "y": 513.2,
      "size": 9,
-     "maxWidth": 90
+     "maxWidth": 74
     },
     "writeDate": {
-     "y": 749,
-     "size": 9,
-     "align": "right",
+     "y": 747.5,
+     "size": 10,
+     "align": "center",
      "yearDigits": 2,
      "parts": {
-      "year": 123,
-      "month": 179,
-      "day": 231
+      "year": 107,
+      "month": 158,
+      "day": 212
      }
     },
     "signName": {
-     "x": 380,
-     "y": 749,
+     "x": 420,
+     "y": 747.5,
      "size": 9,
-     "maxWidth": 80
+     "maxWidth": 88
     },
     "signature": {
-     "x": 470,
-     "y": 730,
-     "w": 70,
-     "h": 24
+     "x": 524,
+     "y": 735,
+     "w": 40,
+     "h": 17,
+     "cover": {
+      "x": 522,
+      "y": 733,
+      "w": 43,
+      "h": 20
+     }
     }
    },
-   "checks": {},
+   "checks": {
+    "accidentType": {
+     "상해": [
+      262.2,
+      348.9
+     ],
+     "질병": [
+      318.9,
+      348.9
+     ],
+     "교통사고": [
+      375.6,
+      348.9
+     ]
+    },
+    "claimCoverage": {
+     "입원일당": [
+      35.4,
+      469.1
+     ],
+     "진단비": [
+      106.3,
+      469.1
+     ],
+     "수술비": [
+      177.2,
+      469.1
+     ],
+     "사망": [
+      248.0,
+      469.1
+     ],
+     "장해": [
+      318.9,
+      469.1
+     ],
+     "기타": [
+      460.6,
+      469.1
+     ],
+     "실손의료비": [
+      514.5,
+      469.1
+     ]
+    },
+    "recipient": {
+     "보험계약자": [
+      108.0,
+      220.8
+     ],
+     "피보험자": [
+      193.0,
+      220.8
+     ],
+     "기타": [
+      263.9,
+      220.8
+     ]
+    }
+   },
    "consentChecks": [
     {
      "page": 1,
      "group": "2p",
      "label": "2p 동의",
-     "size": 10,
+     "size": 16,
      "boxes": [
       [
-       541.4,
-       389.8
+       541.9,
+       392.3
       ],
       [
-       541.4,
-       452.1
+       541.9,
+       455.6
       ],
       [
-       541.4,
-       544.8
+       541.9,
+       550.0
       ]
      ]
     },
@@ -2869,19 +3034,19 @@
      "page": 2,
      "group": "3p",
      "label": "3p 동의",
-     "size": 10,
+     "size": 16,
      "boxes": [
       [
-       541.4,
-       549.0
+       541.9,
+       549.7
       ],
       [
-       541.4,
-       611.4
+       541.9,
+       613.2
       ],
       [
-       541.4,
-       703.5
+       541.5,
+       707.0
       ]
      ]
     },
@@ -2889,15 +3054,15 @@
      "page": 3,
      "group": "4p",
      "label": "4p 동의",
-     "size": 10,
+     "size": 16,
      "boxes": [
       [
        544.2,
-       480.1
+       482.7
       ],
       [
        544.2,
-       544.0
+       545.8
       ]
      ]
     },
@@ -2905,19 +3070,19 @@
      "page": 4,
      "group": "5p",
      "label": "5p 동의",
-     "size": 10,
+     "size": 16,
      "boxes": [
       [
        541.4,
-       282.0
+       285.1
       ],
       [
        541.4,
-       333.1
+       336.8
       ],
       [
        541.4,
-       401.7
+       407.1
       ]
      ]
     }
@@ -2944,7 +3109,7 @@
    "fax": "02-6742-3992",
    "faxNote": "질병·상해 청구 팩스(1,000만원 이하). 치아 청구는 02-6742-3991.",
    "checkCenter": true,
-   "checkSize": 10,
+   "checkSize": 9,
    "source": {
     "url": "https://www.lina.co.kr/",
     "note": "라이나손해보험(에이스아메리칸) 공식 보험금 청구서 2026-12-03판",
@@ -2952,129 +3117,206 @@
    },
    "optionalFields": [],
    "fields": {
-    "name": {
-     "x": 180,
-     "y": 280,
-     "size": 9,
-     "maxWidth": 100
+    "contractorName": {
+     "x": 150,
+     "y": 207.4,
+     "size": 10,
+     "maxWidth": 70
     },
-    "rrn": {
-     "x": 280,
-     "y": 207,
-     "size": 9,
-     "maxWidth": 140
+    "contractorRrn": {
+     "x": 312,
+     "y": 207.9,
+     "size": 10,
+     "maxWidth": 90
     },
     "phone": {
-     "x": 455,
-     "y": 207,
+     "x": 468,
+     "y": 207.4,
      "size": 9,
-     "maxWidth": 120
+     "maxWidth": 95
     },
-    "contractorName": {
-     "x": 180,
-     "y": 240,
+    "name": {
+     "x": 150,
+     "y": 231.1,
+     "size": 10,
+     "maxWidth": 70
+    },
+    "rrn": {
+     "x": 312,
+     "y": 231.6,
+     "size": 10,
+     "maxWidth": 90
+    },
+    "address": {
+     "x": 150,
+     "y": 255.0,
      "size": 9,
-     "maxWidth": 100
+     "maxWidth": 250
+    },
+    "job": {
+     "x": 470,
+     "y": 255.5,
+     "size": 9,
+     "maxWidth": 95
     },
     "accidentDate": {
-     "y": 474,
+     "y": 471.4,
      "size": 9,
-     "align": "right",
+     "align": "center",
      "yearDigits": 2,
      "parts": {
-      "year": 145,
-      "month": 183,
-      "day": 221
+      "year": 135,
+      "month": 172.5,
+      "day": 210.5,
+      "hour": 254,
+      "minute": 293
      }
     },
-    "hospital": {
-     "x": 85,
-     "y": 548,
-     "size": 8,
-     "maxWidth": 150
-    },
-    "diagnosis": {
-     "x": 400,
-     "y": 548,
-     "size": 8,
-     "maxWidth": 150
+    "accidentPlace": {
+     "x": 410,
+     "y": 471.4,
+     "size": 9,
+     "maxWidth": 152
     },
     "detail": {
-     "x": 85,
-     "y": 580,
-     "size": 8,
-     "maxWidth": 460,
-     "lines": 2,
-     "lineHeight": 10
-    },
-    "bank": {
-     "x": 85,
-     "y": 679,
+     "x": 103,
+     "y": 505,
      "size": 9,
-     "maxWidth": 100
+     "maxWidth": 455,
+     "lines": 3,
+     "lineHeight": 11
     },
-    "account": {
-     "x": 240,
-     "y": 679,
+    "hospital": {
+     "x": 97,
+     "y": 548.2,
+     "size": 9,
+     "maxWidth": 250
+    },
+    "diagnosis": {
+     "x": 406,
+     "y": 548.2,
      "size": 9,
      "maxWidth": 160
     },
     "holder": {
-     "x": 430,
-     "y": 679,
+     "x": 98,
+     "y": 656.1,
      "size": 9,
-     "maxWidth": 100
+     "maxWidth": 72
     },
-    "writeDate": {
-     "y": 720,
+    "bank": {
+     "x": 98,
+     "y": 679.3,
      "size": 9,
-     "align": "right",
-     "yearDigits": 2,
-     "parts": {
-      "year": 150,
-      "month": 195,
-      "day": 235
-     }
+     "maxWidth": 95
     },
-    "signName": {
-     "x": 380,
-     "y": 720,
+    "account": {
+     "x": 262,
+     "y": 679.3,
      "size": 9,
-     "maxWidth": 80
-    },
-    "signature": {
-     "x": 470,
-     "y": 700,
-     "w": 70,
-     "h": 24
+     "maxWidth": 200
     },
     "writeDateC": {
      "page": 3,
-     "y": 731.0,
+     "y": 713.6,
      "size": 10,
-     "align": "right",
+     "align": "center",
+     "yearDigits": 2,
      "parts": {
-      "year": 462.0,
-      "month": 499.5,
-      "day": 537.5
+      "year": 452.5,
+      "month": 487.0,
+      "day": 525.5
      }
     },
     "signNameC": {
      "page": 3,
-     "x": 350,
-     "y": 731.0,
+     "x": 390,
+     "y": 731.6,
      "size": 10,
-     "maxWidth": 120
+     "maxWidth": 100
     },
     "signatureC": {
      "page": 3,
-     "x": 455,
-     "y": 716,
-     "w": 62,
-     "h": 22
+     "x": 507,
+     "y": 723,
+     "w": 46,
+     "h": 15,
+     "cover": {
+      "x": 505,
+      "y": 722,
+      "w": 49,
+      "h": 14
+     }
     }
    },
-   "checks": {},
+   "checks": {
+    "accidentType": {
+     "질병": [
+      105.3,
+      444.1
+     ],
+     "상해": [
+      162.4,
+      444.1
+     ],
+     "교통사고": [
+      214.6,
+      444.1
+     ]
+    },
+    "claimKind": {
+     "신규": [
+      441.7,
+      444.1
+     ],
+     "추가": [
+      507.1,
+      444.1
+     ]
+    },
+    "claimCoverage": {
+     "실손의료비": [
+      105.3,
+      563.5
+     ],
+     "입원일당": [
+      172.0,
+      563.5
+     ],
+     "진단비": [
+      229.0,
+      563.5
+     ],
+     "사망": [
+      271.7,
+      563.5
+     ],
+     "장해": [
+      309.8,
+      563.5
+     ]
+    },
+    "recipient": {
+     "보험계약자": [
+      104.0,
+      277.3
+     ],
+     "피보험자": [
+      170.5,
+      277.3
+     ],
+     "기타": [
+      280.0,
+      277.3
+     ]
+    },
+    "accountType": {
+     "자동이체": [
+      173.4,
+      614.5
+     ]
+    }
+   },
    "consentChecks": [
     {
      "page": 1,
@@ -3084,15 +3326,15 @@
      "boxes": [
       [
        507.2,
-       451
+       452.6
       ],
       [
        507.2,
-       518
+       519.1
       ],
       [
        507.2,
-       636
+       637.1
       ]
      ]
     },
@@ -3104,15 +3346,15 @@
      "boxes": [
       [
        507.2,
-       497
+       497.7
       ],
       [
        507.2,
-       560
+       561.5
       ],
       [
        507.2,
-       653
+       653.8
       ]
      ]
     },
@@ -3124,11 +3366,23 @@
      "boxes": [
       [
        507.2,
-       313
+       313.7
       ],
       [
        507.2,
-       555
+       350.2
+      ],
+      [
+       507.2,
+       556.4
+      ],
+      [
+       507.2,
+       597.5
+      ],
+      [
+       507.2,
+       651.9
       ]
      ]
     }
@@ -3156,7 +3410,7 @@
    "fax": "0505-088-1646",
    "faxNote": "보험금 청구서류 팩스접수 번호(0505-088-1646~1649). 양식 1페이지에 인쇄된 번호.",
    "checkCenter": true,
-   "checkSize": 10,
+   "checkSize": 9,
    "source": {
     "url": "https://www.yebyeol.co.kr/",
     "note": "예별손해보험 공식 보험금 청구서 2026-12-03판",
@@ -3165,117 +3419,247 @@
    "optionalFields": [],
    "fields": {
     "name": {
-     "x": 285,
-     "y": 178,
-     "size": 10,
-     "maxWidth": 100
+     "x": 144,
+     "y": 99.0,
+     "size": 9.5,
+     "maxWidth": 66
     },
     "rrn": {
-     "x": 285,
-     "y": 182,
-     "size": 10,
-     "maxWidth": 150
+     "x": 330,
+     "y": 99.0,
+     "size": 9.5,
+     "maxWidth": 110
     },
     "phone": {
-     "x": 285,
-     "y": 230,
+     "type": "seg",
+     "from": "phone",
+     "y": 118.8,
      "size": 9,
-     "maxWidth": 150
+     "spans": [
+      [
+       141,
+       205
+      ],
+      [
+       208,
+       260
+      ],
+      [
+       263,
+       320
+      ]
+     ]
+    },
+    "job": {
+     "x": 462,
+     "y": 118.8,
+     "size": 9,
+     "maxWidth": 95
+    },
+    "address": {
+     "x": 141,
+     "y": 138.7,
+     "size": 9,
+     "maxWidth": 420
+    },
+    "contractorName": {
+     "x": 144,
+     "y": 174.2,
+     "size": 9.5,
+     "maxWidth": 66
+    },
+    "contractorRrn": {
+     "x": 330,
+     "y": 174.2,
+     "size": 9.5,
+     "maxWidth": 110
     },
     "accidentDate": {
-     "y": 377,
+     "y": 381.8,
      "size": 9,
-     "align": "right",
-     "yearDigits": 2,
+     "align": "center",
      "parts": {
-      "year": 171,
-      "month": 207,
-      "day": 244,
-      "hour": 279
+      "year": 150.0,
+      "month": 197.5,
+      "day": 234.0,
+      "hour": 269.7
      }
     },
-    "hospital": {
-     "x": 430,
-     "y": 452,
-     "size": 8,
-     "maxWidth": 120
+    "accidentPlace": {
+     "x": 405,
+     "y": 382.1,
+     "size": 9,
+     "maxWidth": 158
     },
     "detail": {
-     "x": 80,
-     "y": 480,
-     "size": 8,
-     "maxWidth": 470,
-     "lines": 2,
-     "lineHeight": 10
-    },
-    "bank": {
-     "x": 120,
-     "y": 624,
+     "x": 145,
+     "y": 402,
      "size": 9,
-     "maxWidth": 100
+     "maxWidth": 428,
+     "lines": 3,
+     "lineHeight": 11
     },
-    "account": {
-     "x": 200,
-     "y": 624,
+    "diagnosis": {
+     "x": 302,
+     "y": 470,
      "size": 9,
-     "maxWidth": 160
+     "maxWidth": 92
     },
-    "holder": {
-     "x": 400,
-     "y": 624,
+    "hospital": {
+     "x": 408,
+     "y": 470,
      "size": 9,
-     "maxWidth": 90
-    },
-    "writeDate": {
-     "y": 735,
-     "size": 9,
-     "align": "right",
-     "yearDigits": 2,
-     "parts": {
-      "year": 155,
-      "month": 192,
-      "day": 229
+     "maxWidth": 74,
+     "dept": {
+      "x": 497,
+      "y": 470,
+      "size": 9,
+      "maxWidth": 72
      }
     },
-    "signName": {
-     "x": 380,
-     "y": 735,
+    "bank": {
+     "x": 105,
+     "y": 637.4,
+     "size": 9,
+     "maxWidth": 105
+    },
+    "account": {
+     "x": 262,
+     "y": 637.4,
+     "size": 9,
+     "maxWidth": 165
+    },
+    "holder": {
+     "x": 482,
+     "y": 637.4,
      "size": 9,
      "maxWidth": 80
     },
+    "writeDate": {
+     "y": 739.7,
+     "size": 9,
+     "align": "center",
+     "yearDigits": 2,
+     "parts": {
+      "year": 147,
+      "month": 182,
+      "day": 218.6
+     }
+    },
+    "signName": {
+     "x": 448,
+     "y": 739.7,
+     "size": 9,
+     "maxWidth": 50
+    },
     "signature": {
-     "x": 470,
-     "y": 716,
-     "w": 60,
-     "h": 24
+     "x": 508,
+     "y": 732,
+     "w": 46,
+     "h": 14,
+     "cover": {
+      "x": 506,
+      "y": 731,
+      "w": 49,
+      "h": 15
+     }
     },
     "writeDateC": {
      "page": 4,
-     "y": 762.0,
-     "size": 11,
-     "align": "right",
+     "y": 759.2,
+     "size": 9.5,
+     "align": "center",
      "parts": {
-      "year": 207.0,
-      "month": 253.5,
-      "day": 300.0
+      "year": 176.0,
+      "month": 237.0,
+      "day": 283.0
      }
     },
     "signNameC": {
      "page": 4,
-     "x": 400,
-     "y": 762.0,
-     "size": 11,
-     "maxWidth": 100
+     "x": 396,
+     "y": 728.2,
+     "size": 9.5,
+     "maxWidth": 92
     },
     "signatureC": {
      "page": 4,
-     "x": 465,
-     "y": 706,
-     "w": 58,
-     "h": 30
+     "x": 497,
+     "y": 713,
+     "w": 54,
+     "h": 23,
+     "cover": {
+      "x": 496,
+      "y": 712,
+      "w": 56,
+      "h": 24
+     }
     }
    },
-   "checks": {},
+   "checks": {
+    "accidentType": {
+     "질병": [
+      69.7,
+      311.4
+     ],
+     "상해": [
+      302.5,
+      311.4
+     ]
+    },
+    "claimKind": {
+     "신규": [
+      84.1,
+      473.8
+     ],
+     "추가": [
+      125.9,
+      473.8
+     ]
+    },
+    "claimCoverage": {
+     "실손의료비": [
+      94.1,
+      327.1
+     ],
+     "사망": [
+      313.3,
+      327.1
+     ],
+     "수술비": [
+      94.1,
+      342.8
+     ],
+     "장해": [
+      313.3,
+      342.8
+     ],
+     "진단비": [
+      94.1,
+      358.4
+     ]
+    },
+    "recipient": {
+     "피보험자": [
+      147.4,
+      191.4
+     ],
+     "기타": [
+      220.3,
+      191.4
+     ],
+     "보험계약자": [
+      187.8,
+      191.4
+     ]
+    },
+    "accountType": {
+     "자동이체": [
+      173.4,
+      614.5
+     ]
+    }
+   },
    "consentChecks": [
     {
      "page": 1,
