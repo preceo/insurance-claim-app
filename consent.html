@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="theme-color" content="#0f2540" />
+<title>KB 가설동 동의서 · 클레임메이트</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>" />
+<style>
+  :root{
+    --navy:#0f2540; --navy2:#16365c; --ink:#16202e; --sub:#5d6b7d;
+    --line:#e3e8ef; --bg:#f3f5f9; --card:#fff;
+    --kb:#f37321; --kb2:#d95f12; --ok:#1d8a6a; --danger:#c0392b;
+    --shadow:0 2px 10px rgba(15,37,64,.07);
+    --safe-b:env(safe-area-inset-bottom,0px);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+    font-size:15px; line-height:1.5; padding-bottom:calc(96px + var(--safe-b));
+  }
+  header.topbar{
+    position:sticky; top:0; z-index:30; display:flex; align-items:center; justify-content:space-between;
+    gap:10px; padding:12px 14px; background:var(--navy); color:#fff;
+    padding-top:calc(12px + env(safe-area-inset-top,0px));
+  }
+  .brand{display:flex; align-items:center; gap:10px; min-width:0}
+  .brand-mark{
+    width:36px;height:36px;border-radius:10px;background:var(--kb);color:#fff;font-weight:800;font-size:15px;
+    display:flex;align-items:center;justify-content:center;letter-spacing:-.5px;flex:0 0 auto
+  }
+  .brand-text{display:flex;flex-direction:column;min-width:0}
+  .brand-text strong{font-size:15.5px;font-weight:700;letter-spacing:-.2px}
+  .brand-text span{font-size:11.5px;color:#b9c6d8;margin-top:1px}
+  .top-actions{display:flex;gap:6px;flex:0 0 auto}
+  .icon-btn{
+    width:36px;height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.22);
+    background:rgba(255,255,255,.06);color:#fff;font-size:16px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center
+  }
+  .icon-btn:active{background:rgba(255,255,255,.18)}
+  main{padding:12px 12px 8px; max-width:720px; margin:0 auto}
+  .card{
+    background:var(--card); border-radius:16px; box-shadow:var(--shadow);
+    padding:16px; margin-bottom:12px
+  }
+  .card h2{
+    margin:0 0 4px; font-size:15.5px; font-weight:800; letter-spacing:-.3px;
+    display:flex; align-items:center; gap:8px
+  }
+  .card h2 .n{
+    width:22px;height:22px;border-radius:50%;background:var(--navy);color:#fff;font-size:12px;
+    display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto
+  }
+  .card .sub{color:var(--sub); font-size:12.5px; margin:0 0 14px}
+  .drop{
+    border:2px dashed #c9d4e3; border-radius:14px; padding:22px 14px; text-align:center;
+    background:#f8fafd; cursor:pointer; transition:.15s
+  }
+  .drop:active,.drop.over{background:#eef4fc;border-color:var(--navy2)}
+  .drop .big{font-size:30px;margin-bottom:6px}
+  .drop strong{display:block;font-size:14.5px;margin-bottom:3px}
+  .drop span{font-size:12.5px;color:var(--sub)}
+  .btn{
+    appearance:none;border:0;border-radius:12px;padding:13px 16px;font-size:14.5px;font-weight:700;
+    background:var(--navy);color:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+    width:100%; line-height:1.2; letter-spacing:-.2px
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:var(--kb)}
+  .btn.primary:active{background:var(--kb2)}
+  .btn.ghost{background:#eef2f8;color:var(--navy)}
+  .btn.line{background:#fff;color:var(--navy);border:1.5px solid #ccd7e5}
+  .btn.sm{padding:9px 12px;font-size:13px;border-radius:10px;width:auto}
+  .btn:disabled{opacity:.45}
+  .row{display:flex;gap:8px}
+  .row>*{flex:1}
+  .filebar{
+    display:flex;align-items:center;gap:10px;padding:12px 13px;border-radius:12px;background:#eef7f2;
+    border:1px solid #cfe9dd;margin-bottom:12px
+  }
+  .filebar .ic{font-size:20px}
+  .filebar .t{min-width:0;flex:1}
+  .filebar .t b{display:block;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .filebar .t span{font-size:12px;color:#2c6b55}
+  .facts{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px;margin:2px 0 0}
+  .facts dt{color:var(--sub)}
+  .facts dd{margin:0;font-weight:700}
+  .list{display:flex;flex-direction:column;gap:8px}
+  .item{
+    display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);
+    border-radius:12px;background:#fff
+  }
+  .item .pg{
+    width:34px;flex:0 0 auto;text-align:center;font-size:11px;font-weight:800;color:#8a94a3;
+    border-right:1px solid var(--line);padding-right:8px;height:24px;line-height:24px
+  }
+  .item .lb{flex:1;min-width:0;font-size:13.5px;line-height:1.35}
+  .item .lb small{display:block;color:var(--sub);font-size:11.5px}
+  .sw{position:relative;width:48px;height:28px;flex:0 0 auto}
+  .sw input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+  .sw i{
+    position:absolute;inset:0;border-radius:99px;background:#cfd8e4;transition:.16s;
+    pointer-events:none
+  }
+  .sw i:after{
+    content:"";position:absolute;width:22px;height:22px;border-radius:50%;background:#fff;top:3px;left:3px;
+    transition:.16s;box-shadow:0 1px 3px rgba(0,0,0,.2)
+  }
+  .sw input:checked + i{background:var(--ok)}
+  .sw input:checked + i:after{transform:translateX(20px)}
+  .secrow{display:flex;align-items:center;justify-content:space-between;margin:16px 0 8px}
+  .secrow b{font-size:12.5px;color:var(--sub);font-weight:700}
+  .secrow .btns{display:flex;gap:6px}
+  .linkbtn{background:none;border:0;color:var(--navy2);font-size:12.5px;font-weight:700;padding:4px 6px;cursor:pointer}
+  .datebox{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);margin-top:12px;flex-wrap:wrap}
+  .datebox input{
+    width:58px;padding:9px 6px;border:1px solid #ccd7e5;border-radius:10px;text-align:center;
+    font-size:15px;font-weight:700;color:var(--ink);background:#fff
+  }
+  .datebox .pre{font-weight:800;color:var(--ink);font-size:15px}
+  .padwrap{margin-top:10px}
+  .padtop{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .padtop .who{font-size:13px;font-weight:700}
+  .padtop .who small{font-weight:500;color:var(--sub);margin-left:4px;font-size:11.5px}
+  canvas.pad{
+    width:100%;height:150px;display:block;border:1.5px dashed #c9d4e3;border-radius:12px;background:
+      repeating-linear-gradient(0deg,#fff,#fff 37px,#f1f4f8 37px,#f1f4f8 38px);
+    touch-action:none;cursor:crosshair
+  }
+  canvas.pad.signed{border-style:solid;border-color:#b9d8cb;background:#fff}
+  .padhint{
+    position:absolute;left:0;right:0;top:64px;text-align:center;color:#9aa7b8;font-size:13px;pointer-events:none
+  }
+  .padbox{position:relative}
+  .toggleline{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;margin-top:16px;background:#fbfcfe}
+  .toggleline .t{flex:1;font-size:13.5px;font-weight:700;line-height:1.3}
+  .toggleline .t small{display:block;font-weight:500;color:var(--sub);font-size:11.5px;margin-top:2px}
+  .g-panel{margin-top:10px;padding-top:2px}
+  .hidden{display:none !important}
+  .field{margin-top:12px}
+  .field label{display:block;font-size:12.5px;color:var(--sub);font-weight:700;margin-bottom:6px}
+  .field input{
+    width:100%;padding:11px 12px;border:1px solid #ccd7e5;border-radius:11px;font-size:15px;background:#fff;color:var(--ink)
+  }
+  .field .hint{font-size:11.5px;color:var(--sub);margin-top:5px}
+  .faxbox{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff7f1;border:1px solid #ffd9c0;
+    border-radius:12px;padding:12px 13px
+  }
+  .faxbox .n{font-size:19px;font-weight:800;letter-spacing:.3px;color:#b4520d}
+  .faxbox small{display:block;font-size:11.5px;color:#a2683f}
+  .bottombar{
+    position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(255,255,255,.97);
+    border-top:1px solid var(--line);padding:10px 12px calc(10px + var(--safe-b));
+    display:flex;gap:8px;box-shadow:0 -3px 12px rgba(15,37,64,.06)
+  }
+  .bottombar .btn{flex:1}
+  .bottombar .btn.primary{flex:1.35}
+  .previewbox{margin-top:12px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#f7f9fc}
+  .previewbox iframe{width:100%;height:70vh;border:0;display:block;background:#fff}
+  #toast{
+    position:fixed;left:50%;bottom:calc(104px + var(--safe-b));transform:translateX(-50%) translateY(12px);
+    background:rgba(15,37,64,.95);color:#fff;padding:11px 16px;border-radius:12px;font-size:13px;line-height:1.4;
+    max-width:min(92vw,440px);opacity:0;pointer-events:none;transition:.22s;z-index:60;text-align:center
+  }
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .sheet{
+    position:fixed;inset:0;z-index:70;background:rgba(8,18,32,.45);display:none;align-items:flex-end;justify-content:center
+  }
+  .sheet.show{display:flex}
+  .sheet .panel{
+    background:#fff;width:100%;max-width:720px;border-radius:18px 18px 0 0;padding:18px 16px calc(18px + var(--safe-b));
+    max-height:88vh;overflow:auto
+  }
+  .sheet h3{margin:0 0 4px;font-size:16px}
+  .sheet p{margin:0 0 14px;font-size:12.5px;color:var(--sub)}
+  .steps{margin:0 0 14px;padding-left:18px;font-size:12.5px;color:var(--sub);line-height:1.6}
+  .filelist{display:flex;flex-direction:column;gap:8px;margin-top:12px;max-height:46vh;overflow:auto}
+  .fileitem{
+    display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:11px;
+    background:#fff;cursor:pointer;text-align:left;width:100%;font:inherit;color:inherit
+  }
+  .fileitem:active{background:#f1f5fa}
+  .fileitem .nm{flex:1;min-width:0;font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fileitem .dt{font-size:11.5px;color:var(--sub);flex:0 0 auto}
+  .empty{color:var(--sub);font-size:12.5px;text-align:center;padding:14px 0}
+  .badge{display:inline-block;padding:2px 7px;border-radius:99px;background:#eaf1fb;color:#2a5a92;font-size:11px;font-weight:700;margin-left:6px;vertical-align:1px}
+  .ver{font-size:11px;color:#93a1b4;text-align:center;padding:6px 0 2px}
+  @media (min-width:720px){
+    .pad{height:170px}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">KB</span>
+    <div class="brand-text">
+      <strong>가설동 동의서</strong>
+      <span>동의 체크 · 날짜 · 서명 → 모바일팩스</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="btnFolder" class="icon-btn" title="구글 드라이브 가설동 폴더">📁</button>
+    <button id="btnHelp" class="icon-btn" title="사용 안내">?</button>
+  </div>
+</header>
+
+<main>
+
+  <!-- 1. 불러오기 -->
+  <section class="card" id="cardLoad">
+    <h2><span class="n">1</span>동의서 PDF 불러오기</h2>
+    <p class="sub">KB 가설동 폰에서 출력한 3쪽짜리 PDF를 올리면 체크·날짜·서명 칸을 자동으로 채웁니다.</p>
+
+    <div id="loadedBar" class="filebar hidden">
+      <span class="ic">📄</span>
+      <div class="t"><b id="loadedName">-</b><span id="loadedMeta">-</span></div>
+      <button id="btnClearFile" class="btn sm ghost">다른 파일</button>
+    </div>
+
+    <div id="dropZone" class="drop">
+      <div class="big">📄</div>
+      <strong>PDF 파일 선택</strong>
+      <span>폰에 저장된 PDF · 드라이브에서 내려받은 파일</span>
+    </div>
+    <input id="fileInput" type="file" accept="application/pdf,.pdf" class="hidden" />
+
+    <dl class="facts hidden" id="facts">
+      <dt>고객명</dt><dd id="factName">-</dd>
+      <dt>팩스번호</dt><dd id="factFax">-</dd>
+      <dt>쪽수</dt><dd id="factPages">3쪽</dd>
+    </dl>
+  </section>
+
+  <!-- 2. 동의 항목 -->
+  <section class="card hidden" id="cardItems">
+    <h2><span class="n">2</span>동의 체크 <span class="badge">기본 전부 동의함</span></h2>
+    <p class="sub">KB 양식의 9개 <b>동의함</b> 칸입니다. 끄면 그 칸은 비워 둡니다.</p>
+    <div class="secrow">
+      <b>동의 항목</b>
+      <div class="btns">
+        <button class="linkbtn" id="btnAllOn">전체 선택</button>
+        <button class="linkbtn" id="btnAllOff">전체 해제</button>
+      </div>
+    </div>
+    <div class="list" id="itemList"></div>
+
+    <div class="datebox">
+      <span class="pre">20</span>
+      <input id="inYear" inputmode="numeric" maxlength="2" aria-label="연도 두 자리" />
+      <span>년</span>
+      <input id="inMonth" inputmode="numeric" maxlength="2" aria-label="월" />
+      <span>월</span>
+      <input id="inDay" inputmode="numeric" maxlength="2" aria-label="일" />
+      <span>일</span>
+      <button class="linkbtn" id="btnToday" style="margin-left:auto">오늘 날짜</button>
+    </div>
+  </section>
+
+  <!-- 3. 서명 -->
+  <section class="card hidden" id="cardSign">
+    <h2><span class="n">3</span>서명</h2>
+    <p class="sub">3쪽 표의 <b>동의자 → 서명(인)</b> 칸에 들어갑니다. 손가락으로 서명하세요.</p>
+
+    <div class="padwrap">
+      <div class="padtop">
+        <div class="who">동의자 서명 <small>서명(인)</small></div>
+        <div class="btns">
+          <button class="linkbtn" id="btnTypeName">이름으로 대신</button>
+          <button class="linkbtn" id="btnClearSigner">지우기</button>
+        </div>
+      </div>
+      <div class="padbox">
+        <canvas class="pad" id="padSigner"></canvas>
+        <div class="padhint" id="hintSigner">여기에 손가락으로 서명</div>
+      </div>
+    </div>
+
+    <div class="toggleline">
+      <div class="t">만 14세 미만 — 법정대리인(친권자) 서명 추가
+        <small>켜면 아래 친권자1·2 서명 칸이 열립니다</small>
+      </div>
+      <label class="sw"><input type="checkbox" id="chkGuardian" /><i></i></label>
+    </div>
+
+    <div class="g-panel hidden" id="guardianPanel">
+      <div class="padwrap">
+        <div class="padtop">
+          <div class="who">법정대리인(친권자)1 <small>(인)</small></div>
+          <div class="btns"><button class="linkbtn" id="btnClearG1">지우기</button></div>
+        </div>
+        <div class="padbox">
+          <canvas class="pad" id="padG1"></canvas>
+          <div class="padhint" id="hintG1">친권자1 서명</div>
+        </div>
+      </div>
+      <div class="padwrap">
+        <div class="padtop">
+          <div class="who">법정대리인(친권자)2 <small>(인)</small></div>
+          <div class="btns"><button class="linkbtn" id="btnClearG2">지우기</button></div>
+        </div>
+        <div class="padbox">
+          <canvas class="pad" id="padG2"></canvas>
+          <div class="padhint" id="hintG2">친권자2 서명 (없으면 비워 두세요)</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 보내기 -->
+  <section class="card hidden" id="cardSend">
+    <h2><span class="n">4</span>완성 · 보내기</h2>
+    <p class="sub">아래 <b>공유(모바일팩스)</b>를 누르면 팩스번호가 복사되고 PDF가 공유 창으로 넘어갑니다.</p>
+
+    <div class="faxbox">
+      <div>
+        <small>모바일팩스 수신번호</small>
+        <div class="n" id="faxShow">0505-136-4945</div>
+      </div>
+      <button class="btn sm line" id="btnFaxCopy">복사</button>
+    </div>
+
+    <div class="field">
+      <label for="inFax">수신번호가 다르면 고쳐 주세요</label>
+      <input id="inFax" inputmode="tel" placeholder="0505-136-4945" />
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      <button class="btn line" id="btnPreview">미리보기</button>
+      <button class="btn line" id="btnDownload">다운로드</button>
+    </div>
+
+    <div class="previewbox hidden" id="previewBox">
+      <iframe id="previewFrame" title="완성본 미리보기"></iframe>
+    </div>
+  </section>
+
+  <div class="ver">consent v1.0.0 · 클레임메이트</div>
+</main>
+
+<div class="bottombar hidden" id="bottomBar">
+  <button class="btn ghost" id="btnMake">완성본 만들기</button>
+  <button class="btn primary" id="btnShare">📠 공유(모바일팩스)</button>
+</div>
+
+<!-- 폴더 목록 시트 -->
+<div class="sheet" id="sheetFolder">
+  <div class="panel">
+    <h3>구글 드라이브 ‘가설동’ 폴더</h3>
+    <p>한 번만 연결해 두면 폴더에 새로 올라온 동의서를 눌러서 바로 열 수 있습니다.</p>
+    <div class="field" style="margin-top:0">
+      <label for="inAppsUrl">Apps Script 웹앱 URL (…/exec)</label>
+      <input id="inAppsUrl" placeholder="https://script.google.com/macros/s/.../exec" inputmode="url" />
+      <div class="hint">비워 두어도 PDF 파일 선택으로 바로 쓸 수 있습니다.</div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn line" id="btnFolderSave">저장</button>
+      <button class="btn ghost" id="btnFolderList">파일 목록</button>
+    </div>
+    <div class="filelist" id="folderList"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn" id="btnSheetClose">닫기</button>
+    </div>
+  </div>
+</div>
+
+<!-- 안내 시트 -->
+<div class="sheet" id="sheetHelp">
+  <div class="panel">
+    <h3>사용 순서</h3>
+    <ol class="steps">
+      <li>폰에서 출력한 KB <b>가설동</b> 동의서 PDF를 <b>PDF 파일 선택</b>으로 올립니다.</li>
+      <li>동의함 9곳이 자동 체크되고 오늘 날짜가 들어갑니다. 필요 없는 칸은 꺼 주세요.</li>
+      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. (만 14세 미만이면 친권자 서명도)</li>
+      <li><b>공유(모바일팩스)</b> → 팩스번호가 복사됩니다 → 모바일팩스 앱에서 PDF를 고르고 번호를 붙여넣어 전송.</li>
+    </ol>
+    <p>* 완성된 PDF는 이 기기 밖으로 저절로 저장되지 않습니다. 공유·다운로드한 파일만 남습니다.</p>
+    <div class="row" style="margin-top:8px">
+      <button class="btn" id="btnHelpClose">닫기</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="vendor/pdf-lib.min.js"></script>
+<script src="vendor/fontkit.umd.min.js"></script>
+<script src="consent-core.js"></script>
+<script src="consent.js?v=1.0.0"></script>
+</body>
+</html>
