@@ -44,20 +44,20 @@
     /* 서명칸 (3쪽 표: 세로줄 90.4·174.8·278.9·406.9·524.2, 칸 높이 579.2~659.1)
        - 동의자: 표 전체 높이를 손글씨 자유 공간으로 쓰고, '이름으로 대신' 글씨는
          왼쪽 인쇄된 성명(114~153, 밑선 626.1)과 같은 크기·높이로 앉힌다.
-       - 친권자1: (인) 글자(385.7~399.5) 왼쪽, 점선(629.5) 위쪽 공간.
-       - 친권자2: (인) 글자(503.5~517.3) 왼쪽 공간. */
+       - 법정대리인(친권자) 한 명:
+           · 이름  = 칸 왼쪽(nameBox 280.5~349.5, 밑선 616)
+           · 서명  = 칸 오른쪽 (인) 글자(385.7~399.5, 601.8~610.3) 위·옆 자리.
+                     손글씨는 (인) 자리를 덮으며 찍히고, 이름 서명 글씨는 (인) 바로 위에 앉힌다.
+           · 점선(629.5)과 그 아래 '※ 본인은 …' 안내글(636~653)은 건드리지 않는다. */
     sign: {
       signer: {
         page: 2, x: 176.3, y: 581.5, w: 101.6, h: 76.0, label: '동의자 서명(인)',
-        textSize: 14, textBaseline: 626.1
+        textSize: 13, textBaseline: 624.1
       },
       guardian1: {
-        page: 2, x: 280.5, y: 581.5, w: 103.5, h: 45.5, label: '법정대리인(친권자)1 서명',
-        textSize: 14, textBaseline: 610.3
-      },
-      guardian2: {
-        page: 2, x: 407.5, y: 590.0, w: 91.5, h: 46.0, label: '법정대리인(친권자)2 서명',
-        textSize: 14, textBaseline: 623.5
+        page: 2, x: 351.5, y: 581.0, w: 55.0, h: 45.0, label: '법정대리인(친권자) 서명',
+        textSize: 12.5, textBaseline: 597.5, textX: 388.0,
+        nameBox: { x: 280.5, y: 581.0, w: 69.0, h: 45.0, size: 14, baseline: 616.0, label: '법정대리인(친권자) 이름' }
       }
     }
   };
@@ -162,12 +162,12 @@
       });
     }
 
-    /* 3) 서명 3칸 */
+    /* 3) 서명칸 */
     var marks = o.marks || {};
     var keyFont = null;
-    if (o.fontBytes && (marks.signer || marks.guardian1 || marks.guardian2)) {
-      var hasText = ['signer', 'guardian1', 'guardian2'].some(function (k) {
-        return marks[k] && !marks[k].dataUrl && marks[k].text;
+    if (o.fontBytes && (marks.signer || marks.guardian1)) {
+      var hasText = ['signer', 'guardian1'].some(function (k) {
+        return marks[k] && ((!marks[k].dataUrl && marks[k].text) || marks[k].nameText);
       });
       if (hasText) {
         if (!(PDFLib && PDFLib.PDFDocument) || typeof doc.registerFontkit !== 'function') {
@@ -178,7 +178,7 @@
       }
     }
 
-    var keys = ['signer', 'guardian1', 'guardian2'];
+    var keys = ['signer', 'guardian1'];
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var m = marks[k];
@@ -186,6 +186,26 @@
       var cell = FORM.sign[k];
       var page2 = pages[cell.page];
       var H2 = page2.getHeight();
+
+      /* 같은 칸 왼쪽에 법정대리인 이름을 함께 적는다 */
+      if (m.nameText && cell.nameBox) {
+        var nb = cell.nameBox;
+        if (!keyFont) {
+          if (!(o.fontBytes) || typeof doc.registerFontkit !== 'function') throw new Error('한글 폰트를 넣을 수 없습니다.');
+          if (o.fontkit) doc.registerFontkit(o.fontkit);
+          keyFont = await doc.embedFont(o.fontBytes, { subset: false });
+        }
+        var ntxt = String(m.nameText).trim();
+        var nfs = nb.size || 14;
+        var nw = keyFont.widthOfTextAtSize(ntxt, nfs);
+        while (nw > nb.w && nfs > 8) { nfs -= 0.25; nw = keyFont.widthOfTextAtSize(ntxt, nfs); }
+        var nbase = (nb.baseline != null) ? nb.baseline : nb.y + nb.h / 2 + nfs * 0.35;
+        page2.drawText(ntxt, {
+          x: nb.x + (nb.w - nw) / 2,
+          y: H2 - nbase,
+          size: nfs, font: keyFont, color: ink
+        });
+      }
       if (m.dataUrl) {
         var png = await doc.embedPng(dataUrlToBytes(m.dataUrl));
         var scale = Math.min(cell.w / png.width, cell.h / png.height);
@@ -207,7 +227,7 @@
           ? cell.textBaseline
           : cell.y + cell.h / 2 + fs * 0.35;
         page2.drawText(txt, {
-          x: cell.x + (cell.w - tw) / 2,
+          x: (cell.textX != null) ? cell.textX - tw / 2 : cell.x + (cell.w - tw) / 2,
           y: H2 - baseline,
           size: fs, font: keyFont, color: ink
         });

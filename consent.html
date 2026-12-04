@@ -142,9 +142,13 @@
   .autonote b{font-weight:700}
   .autonote .sp{width:14px;height:14px;border-radius:50%;border:2px solid #9dbbe0;border-top-color:#1f4b7d;animation:spin .9s linear infinite;flex:0 0 auto}
   @keyframes spin{to{transform:rotate(360deg)}}
-  .toggleline{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;margin-top:16px;background:#fbfcfe}
-  .toggleline .t{flex:1;font-size:13.5px;font-weight:700;line-height:1.3}
-  .toggleline .t small{display:block;font-weight:500;color:var(--sub);font-size:11.5px;margin-top:2px}
+  /* 만 14세 미만 토글 — 실수로 눌리지 않게 아주 작은 한 줄 */
+  .mini-toggle{
+    display:inline-flex;align-items:center;gap:5px;margin:14px 0 0;padding:2px 0;
+    font-size:11.5px;color:#7a8797;cursor:pointer;user-select:none;-webkit-user-select:none;line-height:1.3
+  }
+  .mini-toggle input{width:13px;height:13px;margin:0;flex:0 0 auto;accent-color:#1d8a6a}
+  .mini-toggle span{text-decoration:underline;text-decoration-color:#d5dce6;text-underline-offset:2px}
   .g-panel{margin-top:10px;padding-top:2px}
   .hidden{display:none !important}
   .field{margin-top:12px}
@@ -280,18 +284,6 @@
       <button class="linkbtn" id="btnToday" style="margin-left:auto">오늘 날짜</button>
     </div>
 
-    <div class="faxbox" style="margin-top:12px">
-      <div>
-        <small>모바일팩스 수신번호</small>
-        <div class="n" id="faxShow">0505-136-4945</div>
-      </div>
-      <button class="btn sm line" id="btnFaxCopy">복사</button>
-    </div>
-    <div class="field">
-      <label for="inFax">수신번호가 다르면 고쳐 주세요</label>
-      <input id="inFax" inputmode="tel" placeholder="0505-136-4945" />
-    </div>
-
     <div class="padwrap">
       <div class="padtop">
         <div class="who">동의자 서명 <small>서명(인)</small></div>
@@ -306,49 +298,44 @@
       </div>
     </div>
 
-    <div class="toggleline">
-      <div class="t">만 14세 미만 — 법정대리인(친권자) 서명 추가
-        <small>켜면 아래 친권자1·2 이름·서명 칸이 열립니다</small>
-      </div>
-      <label class="sw"><input type="checkbox" id="chkGuardian" /><i></i></label>
-    </div>
+    <label class="mini-toggle">
+      <input type="checkbox" id="chkGuardian" />
+      <span>만 14세 미만 — 법정대리인(친권자) 서명</span>
+    </label>
 
     <div class="g-panel hidden" id="guardianPanel">
       <div class="padwrap">
         <div class="padtop">
-          <div class="who">법정대리인(친권자)1 <small>(인)</small></div>
+          <div class="who">법정대리인(친권자) <small>(인)</small></div>
           <div class="btns">
             <button class="linkbtn" id="btnTypeG1">이름으로 대신</button>
             <button class="linkbtn" id="btnClearG1">지우기</button>
           </div>
         </div>
         <div class="field gname">
-          <label for="inG1Name">친권자1 이름</label>
+          <label for="inG1Name">법정대리인(친권자) 이름</label>
           <input id="inG1Name" type="text" autocomplete="off" autocapitalize="off" placeholder="예: 김영희" />
         </div>
         <div class="padbox">
-          <canvas class="pad" id="padG1" aria-label="법정대리인 친권자1 서명 입력란"></canvas>
-          <div class="padhint" id="hintG1">친권자1 서명</div>
+          <canvas class="pad" id="padG1" aria-label="법정대리인(친권자) 서명 입력란"></canvas>
+          <div class="padhint" id="hintG1">법정대리인 서명</div>
         </div>
       </div>
-      <div class="padwrap">
-        <div class="padtop">
-          <div class="who">법정대리인(친권자)2 <small>(인)</small></div>
-          <div class="btns">
-            <button class="linkbtn" id="btnTypeG2">이름으로 대신</button>
-            <button class="linkbtn" id="btnClearG2">지우기</button>
-          </div>
-        </div>
-        <div class="field gname">
-          <label for="inG2Name">친권자2 이름</label>
-          <input id="inG2Name" type="text" autocomplete="off" autocapitalize="off" placeholder="예: 정진규" />
-        </div>
-        <div class="padbox">
-          <canvas class="pad" id="padG2" aria-label="법정대리인 친권자2 서명 입력란"></canvas>
-          <div class="padhint" id="hintG2">친권자2 서명 (없으면 비워 두세요)</div>
-        </div>
+      <p class="sub" style="margin:6px 0 0">이름은 칸 왼쪽에, 서명은 오른쪽 (인) 자리에 들어갑니다. 이름만 적어도 그 이름이 서명으로 찍힙니다.</p>
+    </div>
+
+    <!-- 모바일팩스 번호 — 서명 다음, 보내기 직전 -->
+    <div class="secrow" style="margin-top:18px"><b>보내기</b></div>
+    <div class="faxbox" >
+      <div>
+        <small>모바일팩스 수신번호</small>
+        <div class="n" id="faxShow">0505-136-4945</div>
       </div>
-      <p class="sub" style="margin:6px 0 0">이름만 적어도 그 이름이 서명으로 들어갑니다. 직접 손글씨로 쓰면 손글씨가 우선합니다.</p>
+      <button class="btn sm line" id="btnFaxCopy">복사</button>
+    </div>
+    <div class="field">
+      <label for="inFax">수신번호가 다르면 고쳐 주세요</label>
+      <input id="inFax" inputmode="tel" placeholder="0505-136-4945" />
     </div>
 
     <div class="row" style="margin-top:14px">
@@ -396,7 +383,7 @@
     <ol class="steps">
       <li>앱을 열면 <b>가설동 폴더의 미발송 동의서 목록</b>이 뜽니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다. (📁 로 폴더를 한 번 연결)</li>
       <li>동의함 9곳과 오늘 날짜는 <b>자동으로 채워집니다</b>. 필요하면 날짜만 고칠 수 있습니다.</li>
-      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. 만 14세 미만이면 친권자1·2 이름을 적고 <b>이름으로 대신</b>을 누르거나 직접 서명합니다.</li>
+      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. 만 14세 미만이면 법정대리인 이름을 적고 <b>이름으로 대신</b>을 누르거나 직접 서명합니다.</li>
       <li><b>공유(모바일팩스)</b> → 팩스번호가 복사됩니다 → 모바일팩스 앱에서 PDF를 고르고 번호를 붙여넣어 전송.</li>
       <li>보낸 서류는 목록에서 사라집니다. 재발송이 필요하면 <b>완료됨 보기</b>에서 다시 꺼내세요.</li>
     </ol>

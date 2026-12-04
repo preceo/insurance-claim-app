@@ -26,7 +26,7 @@
     dateOn: true,
     sig: { signer: null, guardian1: null, guardian2: null },
     usingName: { signer: false, guardian1: false, guardian2: false },
-    gname: { guardian1: '', guardian2: '' },
+    gname: { guardian1: '' },
     guardian: false,
     blob: null,
     blobKey: '',
@@ -308,12 +308,11 @@
     state.srcBytes = null; state.fileName = ''; state.blob = null; state.blobKey = ''; state.fileId = '';
     state.sig = { signer: null, guardian1: null, guardian2: null };
     state.usingName = { signer: false, guardian1: false, guardian2: false };
-    state.gname = { guardian1: '', guardian2: '' };
+    state.gname = { guardian1: '' };
     state.guardian = false;
     if ($('#chkGuardian')) $('#chkGuardian').checked = false;
     show($('#guardianPanel'), false);
     if ($('#inG1Name')) $('#inG1Name').value = '';
-    if ($('#inG2Name')) $('#inG2Name').value = '';
     show($('#previewBox'), false);
     Object.keys(pads).forEach(function (k) { pads[k].clear(); });
     $('#fileInput').value = '';
@@ -327,11 +326,13 @@
     if (state.sig.signer) marks.signer = { dataUrl: state.sig.signer };
     else if (state.usingName.signer && state.name) marks.signer = { text: state.name };
     if (state.guardian) {
-      ['guardian1', 'guardian2'].forEach(function (k) {
-        if (state.sig[k]) marks[k] = { dataUrl: state.sig[k] };
-        else if (state.gname[k]) marks[k] = { text: state.gname[k] };   // 이름만 적어둔 경우 그 이름으로 대신
-        else if (state.usingName[k] && state.name) marks[k] = { text: state.name };
-      });
+      var gname = (state.gname.guardian1 || '').trim();
+      var mk = {};
+      if (state.sig.guardian1) mk.dataUrl = state.sig.guardian1;            // 손글씨 서명
+      else if (state.usingName.guardian1 && gname) mk.text = gname;          // 이름을 서명으로
+      else if (gname) mk.text = gname;                                       // 이름만 적어둔 경우 그 이름으로 대신
+      if (gname) mk.nameText = gname;                                        // 칸 왼쪽에 이름
+      if (mk.dataUrl || mk.text || mk.nameText) marks.guardian1 = mk;
     }
     return marks;
   }
@@ -708,7 +709,6 @@
 
     pads.signer = createPad($('#padSigner'), $('#hintSigner'), 'signer');
     pads.g1 = createPad($('#padG1'), $('#hintG1'), 'guardian1');
-    pads.g2 = createPad($('#padG2'), $('#hintG2'), 'guardian2');
 
     $('#btnPickFile').addEventListener('click', function () { $('#fileInput').click(); });
     $('#fileInput').addEventListener('change', async function (e) {
@@ -758,7 +758,7 @@
             hint.style.display = '';
             hint.textContent = v
               ? v + ' 이름으로 서명됩니다 · 직접 쓰려면 여기에'
-              : (k === 'guardian1' ? '친권자1 서명' : '친권자2 서명 (없으면 비워 두세요)');
+              : '법정대리인 서명';
           }
         });
       }
@@ -766,7 +766,7 @@
         var v = input ? (input.value || '').trim() : '';
         if (!v && state.name) { v = state.name; if (input) input.value = v; }
         if (!v) {
-          var ask = window.prompt((k === 'guardian1' ? '친권자1' : '친권자2') + ' 이름을 입력하세요', '');
+          var ask = window.prompt('법정대리인(친권자) 이름을 입력하세요', '');
           if (!ask) return;
           v = ask.trim();
           if (input) input.value = v;
@@ -781,19 +781,15 @@
       };
     }
     var useG1 = bindGuardian('guardian1', 'g1', '#inG1Name', '#hintG1');
-    var useG2 = bindGuardian('guardian2', 'g2', '#inG2Name', '#hintG2');
     $('#btnTypeG1').addEventListener('click', useG1);
-    $('#btnTypeG2').addEventListener('click', useG2);
-
     $('#btnClearG1').addEventListener('click', function () { pads.g1.clear(); state.usingName.guardian1 = false; });
-    $('#btnClearG2').addEventListener('click', function () { pads.g2.clear(); state.usingName.guardian2 = false; });
 
     $('#chkGuardian').addEventListener('change', function (e) {
       state.guardian = e.target.checked;
       show($('#guardianPanel'), state.guardian);
       state.blobKey = '';
       if (state.guardian) {
-        setTimeout(function () { pads.g1.resize(); pads.g2.resize(); }, 40);
+        setTimeout(function () { pads.g1.resize(); }, 40);
         $('#guardianPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
