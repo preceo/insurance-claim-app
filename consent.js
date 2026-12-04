@@ -172,6 +172,12 @@
     }
     function begin(e) {
       if (e.button != null && e.button !== 0 && e.pointerType === 'mouse') return;
+      if (state.usingName[key]) {
+        // '이름으로 대신' 미리보기가 그려진 캔버스에 직접 쓰기 시작하면 미리보기를 걷어낸다
+        state.usingName[key] = false;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
       drawing = true;
       last = pos(e);
       dot(last);
@@ -244,8 +250,21 @@
       if (hint) hint.style.display = '';
     }
 
+    function previewName(text) {
+      if (!canvas.width) resize();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#12233a';
+      ctx.font = 'italic 600 ' + Math.round(canvas.height * 0.32) + 'px "Noto Serif KR",Georgia,serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(text || ''), canvas.width / 2, canvas.height * 0.52);
+      if (hint) hint.style.display = 'none';
+      canvas.classList.add('signed');
+    }
+
     resize();
-    return { resize: resize, clear: clear, key: key };
+    return { resize: resize, clear: clear, previewName: previewName, key: key };
   }
 
   var pads = {};
@@ -555,8 +574,7 @@
       pads.signer.clear();
       state.usingName.signer = true;
       state.blobKey = '';
-      $('#hintSigner').style.display = 'none';
-      $('#padSigner').classList.add('signed');
+      pads.signer.previewName(state.name);
       toast('이름으로 서명합니다: ' + state.name, 2200);
     });
     $('#btnClearSigner').addEventListener('click', function () { pads.signer.clear(); });

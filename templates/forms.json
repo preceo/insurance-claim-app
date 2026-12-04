@@ -1824,6 +1824,20 @@
      "size": 9.5,
      "maxWidth": 84
     },
+    "holderRrn": {
+     "cx": 385.6,
+     "y": 624.0,
+     "size": 10.5,
+     "maxWidth": 140,
+     "align": "center"
+    },
+    "holderRelation": {
+     "cx": 538.8,
+     "y": 624.0,
+     "size": 9.5,
+     "maxWidth": 56,
+     "align": "center"
+    },
     "account": {
      "type": "digits",
      "y": 651.5,
@@ -1859,16 +1873,29 @@
      }
     },
     "signName": {
-     "x": 366,
+     "cx": 405.0,
      "y": 767.0,
      "size": 9,
-     "maxWidth": 29
+     "maxWidth": 74,
+     "align": "center",
+     "cover": {
+      "x": 396.0,
+      "y": 757.5,
+      "w": 18.0,
+      "h": 10.0
+     }
     },
     "signature": {
-     "x": 473,
-     "y": 754,
-     "w": 33,
-     "h": 16
+     "x": 492.0,
+     "y": 753.5,
+     "w": 46.0,
+     "h": 20.0,
+     "cover": {
+      "x": 506.5,
+      "y": 757.5,
+      "w": 17.5,
+      "h": 10.0
+     }
     },
     "writeDateC": {
      "page": 3,

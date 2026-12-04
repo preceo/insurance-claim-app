@@ -9,6 +9,7 @@
    - v1.7.1: 보험사별 카드에 다운로드·공유(모바일팩스)·시트 기록 저장·미리보기·팩스 복사 전체 메뉴
    - v1.7.2: 피클 미니앱 대응 — 브라우저 기본 확인창 대신 앱 내 확인창, 시트 연결을 api/sheet 중계로, 양식 PDF 내장본, 하단 안전 영역 여백
    - v1.8.0: 계약자·수익자 분리 입력(2단계) · 직전 계약자 자동 추천 · 계약자 서명(4단계 2명분) · 계약자/피보험자/수익자 필드 분리 기입
+   - v1.8.1: 메리츠화재 1p 예금주 주민번호·피보험자와의 관계 기입 · 하단 성명·서명 칸 중앙 정렬
    ============================================================ */
 (function () {
   'use strict';
@@ -19,7 +20,7 @@
   const LS_CONTRACTORS = 'cm.contractors.v1';   // 피보험자별 직전 계약자 (v1.8)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.8.0';
+  const APP_VERSION = '1.8.1';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -2249,6 +2250,15 @@
     const recName = otherRecipient ? $('#fRecipientName').value.trim() : (recIsContractor ? cName : cust.name);
     const signerPhone = sameParty ? (cust.phone || '') : (cData.phone || cust.phone || '');
 
+    /* ---- 보험금 수령 계좌의 예금주 ----
+       예금주가 누구인지에 따라 예금주 주민번호·피보험자와의 관계 칸이 정해진다(v1.8.1).
+       본인 청구 = 피보험자 본인 / 분리 청구에서 계약자 계좌면 계약자 / 그 밖의 제3자 계좌는 비워 둔다. */
+    const holderName = autoAccount ? '' : ($('#fHolder').value.trim() || (sameParty ? cust.name : cName));
+    const holderIsInsured = !!holderName && holderName === cust.name;
+    const holderIsContractor = !sameParty && !!holderName && holderName === cName;
+    const holderRrnDigits = holderIsContractor ? cRrnDigits : (holderIsInsured ? rrn : '');
+    const holderRelation = holderIsInsured ? '본인' : (holderIsContractor ? (cRelation || '') : '');
+
     const values = {
       name: cust.name,
       rrn: rrnText,
@@ -2274,7 +2284,10 @@
       accidentPlace: $('#fPlace').value.trim(),
       bank: autoAccount ? '' : $('#fBank').value.trim(),
       account: autoAccount ? '' : $('#fAccount').value.trim(),
-      holder: autoAccount ? '' : ($('#fHolder').value.trim() || (sameParty ? cust.name : cName)),
+      holder: holderName,
+      holderRrn: holderRrnDigits.length === 13
+        ? holderRrnDigits.slice(0, 6) + '-' + holderRrnDigits.slice(6) : '',
+      holderRelation: holderRelation,
       accidentDateText: dateParts.y + '. ' + Number(dateParts.m) + '. ' + Number(dateParts.d) + '.',
       signName: signerName,
       signName1: signerName,

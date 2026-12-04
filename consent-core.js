@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var VERSION = '1.0.1';
+  var VERSION = '1.0.4';
 
   /* ---------- 실측 좌표 (20261205_정진규_가설동.pdf, 595x842pt) ----------
      체크박스: KB 양식의 주황 테두리 네모의 바깥 테두리 실측값.
@@ -186,7 +186,7 @@
           keyFont = await doc.embedFont(StandardFonts.Helvetica);
         }
         var txt = String(m.text).trim();
-        var fs = Math.min(cell.h * 0.52, cell.w / Math.max(2, txt.length) * 1.5, 34);
+        var fs = Math.min(cell.h * 0.34, cell.w / Math.max(2, txt.length) * 1.2, 26);
         var tw = keyFont.widthOfTextAtSize(txt, fs);
         while (tw > cell.w * 0.9 && fs > 6) { fs -= 0.5; tw = keyFont.widthOfTextAtSize(txt, fs); }
         page2.drawText(txt, {
