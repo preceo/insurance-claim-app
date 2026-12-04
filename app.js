@@ -2905,9 +2905,20 @@
   const INCLUDE_LABEL = { company: '회사명', dept: '부서명', job: '하시는 일', address: '주소' };
 
   function consentMarkCount() {
-    return ((state.template && state.template.consentChecks) || [])
-      .filter((b) => state.consent.all && state.consent.groups[b.group] !== false)
-      .reduce((s, b) => s + b.boxes.length, 0);
+    const on = ((state.template && state.template.consentChecks) || [])
+      .filter((b) => state.consent.all && state.consent.groups[b.group] !== false);
+    return {
+      agree: on.filter((b) => !b.refuse).reduce((s, b) => s + b.boxes.length, 0),
+      refuse: on.filter((b) => b.refuse).reduce((s, b) => s + b.boxes.length, 0)
+    };
+  }
+
+  function consentMarkText(mk) {
+    if (!mk.agree && !mk.refuse) return '체크하지 않음';
+    const parts = [];
+    if (mk.agree) parts.push('동의함 ' + mk.agree + '곳');
+    if (mk.refuse) parts.push('동의하지 않음 ' + mk.refuse + '곳');
+    return parts.join(' · ') + ' 체크';
   }
 
   function renderSummary() {
@@ -2945,7 +2956,7 @@
       ['서명', signText],
       ['상세 동의서', multi
         ? (state.consent.all ? '보험사별 동의함 체크' : '체크하지 않음')
-        : (markCount ? '동의함 ' + markCount + '곳 체크' : '체크하지 않음')],
+        : consentMarkText(markCount)],
       ['첨부', state.attachments.length ? state.attachments.length + '건' : '없음'],
       ['출력 구성', multi
         ? '보험사별 청구서 ' + tpls.length + '부' + (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')
@@ -3007,7 +3018,7 @@
     });
     const hint = $('#consentHint');
     if (hint) hint.textContent = state.consent.all
-      ? '동의함 ' + consentMarkCount() + '곳에 V 표시가 찍힙니다.'
+      ? consentMarkText(consentMarkCount()) + ' 표시가 찍힙니다.'
       : '동의 체크 없이 발행합니다.';
     if (state.step === 6 && $('#summaryBox')) renderSummary();
   }
