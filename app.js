@@ -738,7 +738,8 @@
     if (!names.length) return;
     const n = names.length;
     $('#selCount').textContent = n + '곳 선택';
-    $('#selNames').textContent = names.join(' · ') + (n > 1 ? ' — 보험사별 청구서를 한 번에 만듭니다' : '');
+    $('#selNames').textContent = names.join(' · ') +
+      (n > 1 ? ' — 보험사별 청구서를 한 번에 만듭니다' : ' — 다른 보험사도 함께 고를 수 있습니다');
     $('#selClear').classList.toggle('hidden', !n);
   }
 
