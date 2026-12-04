@@ -517,8 +517,10 @@
       show($('#noFolderHint'), true);
       show($('#folderList'), false);
       $('#fileCountBadge').textContent = '📁 연결 필요';
+      $('#filesSub').innerHTML = '아래에서 PDF를 골라 바로 작성할 수 있습니다. 상단 <b>📁</b> 로 ‘가설동’ 폴더를 연결하면 서류 목록이 자동으로 뜹니다.';
       return;
     }
+    $('#filesSub').innerHTML = '아직 보내지 않은 동의서입니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다.';
     show($('#noFolderHint'), false);
     show($('#folderList'), true);
     var box = $('#folderList');
