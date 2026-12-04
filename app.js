@@ -1205,8 +1205,7 @@
     if (!cust || state.opts.contractorSame) return;
     const d = contractorData();
     if (!d.name) return;
-    const key = contractorKey(cust) || ('name:' + cust.name);
-    state.contractorMap[key] = {
+    const rec = {
       name: d.name,
       rrnEnc: (d.rrn.length === 13 && state.master) ? crypt.enc(d.rrn, state.master) : '',
       relation: d.relation,
@@ -1214,7 +1213,11 @@
       insuredName: cust.name,
       at: new Date().toISOString()
     };
-    delete state.contractorMap['name:' + String(cust.name || '').trim()];
+    const key = contractorKey(cust) || ('name:' + cust.name);
+    state.contractorMap[key] = rec;
+    // 잠금 상태(주민번호를 복호화할 수 없을 때)에도 찾을 수 있게 이름 키에도 같이 둔다
+    const nameKey = 'name:' + String(cust.name || '').trim();
+    if (key !== nameKey) state.contractorMap[nameKey] = rec;
     store.saveContractors();
   }
 
