@@ -1,5 +1,5 @@
 /* ============================================================
-   KB 가설동 동의서 자동 작성 — 핵심 로직 (v1.0.0)
+   KB 가설동 동의서 자동 작성 — 핵심 로직 (v1.1.0)
    - 화면(consent.html)과 분리된 순수 로직: pdf-lib 만 의존
    - 좌표는 모두 '위에서부터' 잰 pt 단위 (PDF 좌표로 변환해 그림)
    - Node 테스트와 브라우저가 같은 코드를 쓴다
@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var VERSION = '1.0.4';
+  var VERSION = '1.1.0';
 
   /* ---------- 실측 좌표 (20261205_정진규_가설동.pdf, 595x842pt) ----------
      체크박스: KB 양식의 주황 테두리 네모의 바깥 테두리 실측값.
@@ -41,10 +41,24 @@
         day: { x0: 323.6, x1: 374.8 }
       }
     },
+    /* 서명칸 (3쪽 표: 세로줄 90.4·174.8·278.9·406.9·524.2, 칸 높이 579.2~659.1)
+       - 동의자: 표 전체 높이를 손글씨 자유 공간으로 쓰고, '이름으로 대신' 글씨는
+         왼쪽 인쇄된 성명(114~153, 밑선 626.1)과 같은 크기·높이로 앉힌다.
+       - 친권자1: (인) 글자(385.7~399.5) 왼쪽, 점선(629.5) 위쪽 공간.
+       - 친권자2: (인) 글자(503.5~517.3) 왼쪽 공간. */
     sign: {
-      signer: { page: 2, x: 176.3, y: 581.5, w: 101.6, h: 76.0, label: '동의자 서명(인)' },
-      guardian1: { page: 2, x: 281.0, y: 581.5, w: 101.0, h: 43.0, label: '법정대리인(친권자)1 서명' },
-      guardian2: { page: 2, x: 409.5, y: 581.5, w: 91.0, h: 62.0, label: '법정대리인(친권자)2 서명' }
+      signer: {
+        page: 2, x: 176.3, y: 581.5, w: 101.6, h: 76.0, label: '동의자 서명(인)',
+        textSize: 14, textBaseline: 626.1
+      },
+      guardian1: {
+        page: 2, x: 280.5, y: 581.5, w: 103.5, h: 45.5, label: '법정대리인(친권자)1 서명',
+        textSize: 14, textBaseline: 610.3
+      },
+      guardian2: {
+        page: 2, x: 407.5, y: 590.0, w: 91.5, h: 46.0, label: '법정대리인(친권자)2 서명',
+        textSize: 14, textBaseline: 623.5
+      }
     }
   };
 
@@ -186,12 +200,15 @@
           keyFont = await doc.embedFont(StandardFonts.Helvetica);
         }
         var txt = String(m.text).trim();
-        var fs = Math.min(cell.h * 0.34, cell.w / Math.max(2, txt.length) * 1.2, 26);
+        var fs = cell.textSize || Math.min(cell.h * 0.34, 26);
         var tw = keyFont.widthOfTextAtSize(txt, fs);
-        while (tw > cell.w * 0.9 && fs > 6) { fs -= 0.5; tw = keyFont.widthOfTextAtSize(txt, fs); }
+        while (tw > cell.w * 0.92 && fs > 6) { fs -= 0.25; tw = keyFont.widthOfTextAtSize(txt, fs); }
+        var baseline = (cell.textBaseline != null)
+          ? cell.textBaseline
+          : cell.y + cell.h / 2 + fs * 0.35;
         page2.drawText(txt, {
           x: cell.x + (cell.w - tw) / 2,
-          y: H2 - (cell.y + cell.h / 2) - fs * 0.35,
+          y: H2 - baseline,
           size: fs, font: keyFont, color: ink
         });
       }

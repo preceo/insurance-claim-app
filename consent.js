@@ -1,5 +1,5 @@
 /* ============================================================
-   KB 가설동 동의서 — 화면 로직 (v1.0.0)
+   KB 가설동 동의서 — 화면 로직 (v1.1.0)
    체크·날짜·서명을 넣어 완성 PDF를 만들고 모바일팩스로 넘긴다.
    실제 PDF 그리기는 consent-core.js 가 맡는다(로컬 테스트와 같은 코드).
    ============================================================ */
@@ -12,6 +12,7 @@
 
   var LS_FOLDER = 'cm.consent.folderUrl';
   var LS_FAX = 'cm.consent.fax';
+  var LS_SENT = 'cm.consent.sent';
   var DEFAULT_FAX = '0505-136-4945';
 
   var state = {
@@ -25,10 +26,15 @@
     dateOn: true,
     sig: { signer: null, guardian1: null, guardian2: null },
     usingName: { signer: false, guardian1: false, guardian2: false },
+    gname: { guardian1: '', guardian2: '' },
     guardian: false,
     blob: null,
     blobKey: '',
-    folderUrl: ''
+    folderUrl: '',
+    folderFiles: [],
+    showSent: false,
+    fileId: '',
+    loading: false
   };
   Core.FORM.boxes.forEach(function (b) { state.boxes[b.id] = true; });
 
@@ -79,34 +85,16 @@
     return out;
   }
 
-  /* ---------------- 동의 항목 목록 ---------------- */
-  function renderItems() {
-    var list = $('#itemList');
-    list.innerHTML = '';
-    var lastPage = -1;
-    Core.FORM.boxes.forEach(function (b) {
-      if (b.page !== lastPage) {
-        lastPage = b.page;
-        var head = document.createElement('div');
-        head.className = 'secrow';
-        head.style.margin = '10px 0 2px';
-        head.innerHTML = '<b>' + (b.page + 1) + '쪽 · ' + b.sec + '</b>';
-        list.appendChild(head);
-      }
-      var row = document.createElement('label');
-      row.className = 'item';
-      row.innerHTML =
-        '<span class="pg">' + (b.page + 1) + 'p</span>' +
-        '<span class="lb">' + b.label + '<small>동의함 체크</small></span>' +
-        '<span class="sw"><input type="checkbox" data-box="' + b.id + '"' + (state.boxes[b.id] ? ' checked' : '') + ' /><i></i></span>';
-      list.appendChild(row);
-    });
-    $$('input[data-box]', list).forEach(function (inp) {
-      inp.addEventListener('change', function () {
-        state.boxes[inp.getAttribute('data-box')] = inp.checked;
-        state.blobKey = '';
-      });
-    });
+  /* ---------------- 화면 전환 ---------------- */
+  function showFiles() {
+    show($('#cardFiles'), true);
+    show($('#cardWrite'), false);
+    show($('#bottomBar'), false);
+  }
+  function showWrite() {
+    show($('#cardFiles'), false);
+    show($('#cardWrite'), true);
+    show($('#bottomBar'), true);
   }
 
   function syncDateInputs() {
@@ -255,7 +243,7 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = '#12233a';
-      ctx.font = 'italic 600 ' + Math.round(canvas.height * 0.32) + 'px "Noto Serif KR",Georgia,serif';
+      ctx.font = '600 ' + Math.round(canvas.height * 0.30) + 'px "Noto Sans KR",-apple-system,"Malgun Gothic",sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(text || ''), canvas.width / 2, canvas.height * 0.52);
@@ -270,12 +258,14 @@
   var pads = {};
 
   /* ---------------- PDF 불러오기 ---------------- */
-  async function loadPdfBytes(bytes, fileName) {
+  async function loadPdfBytes(bytes, fileName, opts) {
+    opts = opts || {};
     if (!bytes || bytes.length < 1000) { toast('PDF 파일이 비어 있습니다.'); return; }
     var head = String.fromCharCode.apply(null, bytes.subarray(0, 5));
     if (head !== '%PDF-') { toast('PDF 파일이 아닙니다. 파일을 확인해 주세요.'); return; }
     state.srcBytes = bytes;
     state.fileName = fileName || '가설동 동의서.pdf';
+    state.fileId = (opts.fileId || '').trim();
     state.blob = null; state.blobKey = '';
     var info = { name: '', fax: '', text: '' };
     try { info = await Core.extractInfo(bytes); } catch (e) { /* 추출 실패해도 진행 */ }
@@ -289,16 +279,13 @@
     state.pageCount = pages;
 
     $('#loadedName').textContent = state.fileName;
-    $('#loadedMeta').textContent = (state.name ? state.name + ' · ' : '') + pages + '쪽';
+    var meta = (state.name ? state.name + ' · ' : '') + pages + '쪽';
+    if (isSent({ id: state.fileId, name: state.fileName })) meta += ' · 발송 완료';
+    $('#loadedMeta').textContent = meta;
     $('#factName').textContent = state.name || '(자동 추출 실패 — 이름으로 서명할 때 직접 입력)';
     $('#factFax').textContent = state.fax;
-    $('#factPages').textContent = pages + '쪽';
-    show($('#loadedBar'), true);
-    show($('#facts'), true);
-    show($('#cardItems'), true);
-    show($('#cardSign'), true);
-    show($('#cardSend'), true);
-    show($('#bottomBar'), true);
+    updateFactDate();
+    showWrite();
     $('#inFax').value = state.fax;
     updateFaxShow();
 
@@ -306,29 +293,47 @@
 
     /* 서명 패드는 화면에 나타난 뒤 크기를 잡는다 */
     setTimeout(function () { Object.keys(pads).forEach(function (k) { pads[k].resize(); }); }, 60);
-    $('#cardItems').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!opts.silent) $('#cardWrite').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function updateFactDate() {
+    var d = state.date || {};
+    var el = $('#factDate');
+    if (!el) return;
+    el.textContent = (d.year && d.month && d.day)
+      ? '20' + d.year + '년 ' + Number(d.month) + '월 ' + Number(d.day) + '일 (자동 기입)'
+      : '(날짜 미기입)';
   }
 
   function clearFile() {
-    state.srcBytes = null; state.fileName = ''; state.blob = null; state.blobKey = '';
+    state.srcBytes = null; state.fileName = ''; state.blob = null; state.blobKey = ''; state.fileId = '';
     state.sig = { signer: null, guardian1: null, guardian2: null };
     state.usingName = { signer: false, guardian1: false, guardian2: false };
-    show($('#loadedBar'), false); show($('#facts'), false);
-    show($('#cardItems'), false); show($('#cardSign'), false); show($('#cardSend'), false);
-    show($('#bottomBar'), false); show($('#previewBox'), false);
+    state.gname = { guardian1: '', guardian2: '' };
+    state.guardian = false;
+    if ($('#chkGuardian')) $('#chkGuardian').checked = false;
+    show($('#guardianPanel'), false);
+    if ($('#inG1Name')) $('#inG1Name').value = '';
+    if ($('#inG2Name')) $('#inG2Name').value = '';
+    show($('#previewBox'), false);
     Object.keys(pads).forEach(function (k) { pads[k].clear(); });
     $('#fileInput').value = '';
+    showFiles();
+    if (state.folderUrl) loadFileList();
   }
 
   /* ---------------- PDF 만들기 ---------------- */
   function marksFor() {
     var marks = {};
-    var keys = ['signer', 'guardian1', 'guardian2'];
-    keys.forEach(function (k) {
-      if (k !== 'signer' && !state.guardian) return;
-      if (state.sig[k]) marks[k] = { dataUrl: state.sig[k] };
-      else if (state.usingName[k] && state.name) marks[k] = { text: state.name };
-    });
+    if (state.sig.signer) marks.signer = { dataUrl: state.sig.signer };
+    else if (state.usingName.signer && state.name) marks.signer = { text: state.name };
+    if (state.guardian) {
+      ['guardian1', 'guardian2'].forEach(function (k) {
+        if (state.sig[k]) marks[k] = { dataUrl: state.sig[k] };
+        else if (state.gname[k]) marks[k] = { text: state.gname[k] };   // 이름만 적어둔 경우 그 이름으로 대신
+        else if (state.usingName[k] && state.name) marks[k] = { text: state.name };
+      });
+    }
     return marks;
   }
 
@@ -336,7 +341,7 @@
     return JSON.stringify({
       b: state.boxes, d: state.dateOn ? state.date : null,
       s: { signer: state.sig.signer ? state.sig.signer.length : 0, guardian1: state.guardian && state.sig.guardian1 ? state.sig.guardian1.length : 0, guardian2: state.guardian && state.sig.guardian2 ? state.sig.guardian2.length : 0 },
-      n: state.usingName, g: state.guardian, f: state.fileName
+      n: state.usingName, gn: state.gname, g: state.guardian, f: state.fileName
     });
   }
 
@@ -404,11 +409,14 @@
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
           await navigator.share({ files: [file], title: pdfFileName() });
+          markCurrentSent('발송 완료로 표시했습니다 — 목록에서 숨겼습니다.');
+          setTimeout(clearFile, 900);
           return;
         } catch (e) { /* 사용자가 취소했거나 공유 실패 → 저장으로 폴백 */ }
       }
       downloadBlob(blob);
-      toast('이 브라우저에서는 바로 공유가 안 됩니다. PDF를 저장했으니 모바일팩스 앱에서 골라 주세요.', 4200);
+      markCurrentSent('PDF를 저장했습니다. 목록에서 발송 완료로 표시했습니다.');
+      setTimeout(clearFile, 1200);
     } catch (err) {
       toast(err && err.message ? err.message : 'PDF를 만들지 못했습니다.', 3600);
     } finally { busy(false); }
@@ -468,41 +476,220 @@
     });
   }
 
-  async function listFolder() {
-    var url = ($('#inAppsUrl').value || state.folderUrl || '').trim();
-    if (!url) { toast('Apps Script 웹앱 URL을 먼저 넣어 주세요.'); return; }
+  /* ---------------- 발송 완료 표시 (localStorage) ---------------- */
+  function loadSent() {
+    try {
+      var a = JSON.parse(localStorage.getItem(LS_SENT) || '[]');
+      return Array.isArray(a) ? a : [];
+    } catch (e) { return []; }
+  }
+  function saveSent(arr) {
+    try { localStorage.setItem(LS_SENT, JSON.stringify(arr.slice(0, 200))); } catch (e) { }
+  }
+  function sameFile(a, b) {
+    if (a.id && b.id) return a.id === b.id;
+    return !!(a.name && b.name && a.name === b.name);
+  }
+  function isSent(f) {
+    return loadSent().some(function (r) { return sameFile(r, f); });
+  }
+  function markSent(f) {
+    if (!f || (!f.id && !f.name)) return;
+    var arr = loadSent().filter(function (r) { return !sameFile(r, f); });
+    arr.unshift({ id: f.id || '', name: f.name || '', at: new Date().toISOString() });
+    saveSent(arr);
+  }
+  function unmarkSent(f) {
+    saveSent(loadSent().filter(function (r) { return !sameFile(r, f); }));
+  }
+  function markCurrentSent(note) {
+    var f = { id: state.fileId || '', name: state.fileName || '' };
+    if (!f.id && !f.name) return;
+    markSent(f);
+    if (note) toast(note, 3000);
+    if (state.folderUrl) loadFileList();
+  }
+
+  /* ---------------- 가설동 폴더 목록 ---------------- */
+  async function loadFileList() {
+    var url = (state.folderUrl || $('#inAppsUrl').value || '').trim();
+    if (!url) {
+      show($('#noFolderHint'), true);
+      show($('#folderList'), false);
+      $('#fileCountBadge').textContent = '📁 연결 필요';
+      return;
+    }
+    show($('#noFolderHint'), false);
+    show($('#folderList'), true);
     var box = $('#folderList');
-    box.innerHTML = '<div class="empty">불러오는 중…</div>';
+    if (!state.folderFiles.length) {
+      box.innerHTML = '<div class="empty">목록을 불러오는 중…</div>';
+      $('#fileCountBadge').textContent = '불러오는 중';
+    }
     try {
       var data = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=list');
       if (!data || data.ok !== true) throw new Error((data && data.error) || '응답을 읽지 못했습니다.');
-      var files = data.files || [];
-      box.innerHTML = '';
-      if (!files.length) { box.innerHTML = '<div class="empty">폴더에 PDF가 없습니다.</div>'; return; }
-      files.forEach(function (f) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'fileitem';
-        btn.innerHTML = '<span class="nm">' + escapeHtml(f.name || '') + '</span><span class="dt">' + escapeHtml(f.updatedText || '') + '</span>';
-        btn.addEventListener('click', function () { openFolderFile(url, f); });
-        box.appendChild(btn);
-      });
+      state.folderFiles = data.files || [];
+      renderFolderList();
     } catch (e) {
-      box.innerHTML = '<div class="empty">' + escapeHtml(e.message || '목록을 불러오지 못했습니다.') + '</div>';
+      box.innerHTML = '<div class="empty">목록을 불러오지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') +
+        '<br><span style="color:#93a1b4">PDF 파일 직접 선택으로도 만들 수 있습니다.</span></div>';
+      $('#fileCountBadge').textContent = '목록 실패';
+      show($('#noFolderHint'), true);
     }
   }
 
-  async function openFolderFile(url, f) {
+  function renderFolderList() {
+    var box = $('#folderList');
+    var all = state.folderFiles || [];
+    var sentCount = all.filter(isSent).length;
+    var badge = $('#fileCountBadge');
+    if (badge) badge.textContent = (all.length - sentCount) + '건 대기';
+    if (!all.length) { box.innerHTML = '<div class="empty">폴더에 PDF가 없습니다.</div>'; return; }
+    var rows = state.showSent ? all : all.filter(function (f) { return !isSent(f); });
+    box.innerHTML = '';
+    if (!rows.length) {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.innerHTML = '아직 보낼 동의서가 없습니다.<br><span style="color:#93a1b4">발송 완료 ' + sentCount + '건은 아래 <b>완료됨 보기</b>에서 다시 꺼낼 수 있습니다.</span>';
+      box.appendChild(e);
+    }
+    rows.forEach(function (f) {
+      var sent = isSent(f);
+      var row = document.createElement('div');
+      row.className = 'fileitem' + (sent ? ' sent' : '');
+      row.innerHTML =
+        '<span class="nmbt">' +
+        '<span class="nm">' + escapeHtml(f.name || '') + (sent ? '<span class="sentbadge">발송 완료</span>' : '') + '</span>' +
+        '<span class="dt">' + escapeHtml(f.updatedText || '') + (f.size ? ' · ' + Math.round(f.size / 1024) + 'KB' : '') + '</span>' +
+        '</span>' +
+        '<button type="button" class="go">작성하기</button>' +
+        '<button type="button" class="markbtn">' + (sent ? '되돌리기' : '발송 완료') + '</button>';
+      row.querySelector('.go').addEventListener('click', function () { openFolderFile(f); });
+      row.querySelector('.markbtn').addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (sent) { unmarkSent(f); toast('발송 완료를 되돌렸습니다.'); }
+        else { markSent(f); toast('발송 완료로 표시했습니다.'); }
+        renderFolderList();
+      });
+      box.appendChild(row);
+    });
+    if (sentCount) {
+      var t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'linkbtn senttoggle';
+      t.textContent = state.showSent ? '완료됨 감추기' : '완료됨 보기 (' + sentCount + '건)';
+      t.addEventListener('click', function () {
+        state.showSent = !state.showSent;
+        renderFolderList();
+      });
+      box.appendChild(t);
+    }
+  }
+
+  async function openFolderFile(f) {
+    var url = (state.folderUrl || $('#inAppsUrl').value || '').trim();
+    if (!url) { toast('📁 구글 드라이브 연결이 필요합니다.', 3000); return; }
     toast('PDF를 가져오는 중…', 1800);
     try {
       var data = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=file&id=' + encodeURIComponent(f.id), 30000);
       if (!data || data.ok !== true || !data.data) throw new Error((data && data.error) || '파일을 받지 못했습니다.');
       var bytes = base64ToBytes(data.data);
       closeSheet($('#sheetFolder'));
-      await loadPdfBytes(bytes, data.name || f.name || '가설동 동의서.pdf');
-      toast('폴더에서 불러왔습니다.', 2000);
+      await loadPdfBytes(bytes, data.name || f.name || '가설동 동의서.pdf', { fileId: f.id });
+      toast('서류를 열었습니다 — 서명하고 보내세요.', 2200);
     } catch (e) {
       toast(e.message || '파일을 불러오지 못했습니다.', 3200);
+    }
+  }
+
+  /* ---------------- 열 때 동작 ----------------
+     · 기본: 첫 화면에 미발송 목록을 띄운다.
+     · ?fileId=… : 그 파일을 바로 작성 화면으로 연다.
+     · ?auto=1   : 미발송 최신 파일을 바로 작성 화면으로 (북마크용)
+     · ?auto=0   : 목록만 (파일 자동 열기 없음)
+     · ?apps=URL : 폴더 URL 지정/변경
+     Apps Script 에 action=latest 가 없으면(구버전 배포) list → 첫 파일로 대신한다. */
+  function note(msg, busy) {
+    var el = $('#autoNote');
+    if (!el) return;
+    el.innerHTML = (busy ? '<span class="sp"></span>' : '') + '<span>' + msg + '</span>';
+    show(el, true);
+  }
+
+  async function requestLatest(url) {
+    try {
+      var d = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=latest', 45000);
+      if (d && d.ok === true && d.data) {
+        return { bytes: base64ToBytes(d.data), name: d.name || '가설동 동의서.pdf', id: d.id || '' };
+      }
+    } catch (e) { /* 구버전 배포 — 아래 목록 방식으로 */ }
+    var list = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=list', 20000);
+    if (!list || list.ok !== true) throw new Error((list && list.error) || '폴더 목록을 받지 못했습니다.');
+    var files = list.files || [];
+    if (!files.length) throw new Error('가설동 폴더에 PDF가 없습니다.');
+    var first = files[0];
+    var data = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=file&id=' + encodeURIComponent(first.id), 45000);
+    if (!data || data.ok !== true || !data.data) throw new Error((data && data.error) || '파일을 받지 못했습니다.');
+    return { bytes: base64ToBytes(data.data), name: data.name || first.name || '가설동 동의서.pdf', id: first.id || '' };
+  }
+
+  async function requestFileById(url, id) {
+    var data = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=file&id=' + encodeURIComponent(id), 45000);
+    if (!data || data.ok !== true || !data.data) throw new Error((data && data.error) || '파일을 받지 못했습니다.');
+    return { bytes: base64ToBytes(data.data), name: data.name || '가설동 동의서.pdf', id: id };
+  }
+
+  function params() {
+    try { return new URLSearchParams(location.search); } catch (e) { return new URLSearchParams(''); }
+  }
+
+  async function boot() {
+    var p = params();
+    var apps = (p.get('apps') || p.get('folderUrl') || p.get('folder') || '').trim();
+    if (apps) {
+      state.folderUrl = apps;
+      $('#inAppsUrl').value = apps;
+      try { localStorage.setItem(LS_FOLDER, apps); } catch (e) { }
+    }
+    var fileId = (p.get('fileId') || p.get('file') || p.get('id') || '').trim();
+    var auto = (p.get('auto') || '').trim();
+
+    /* 1) 목록 먼저 */
+    if (auto !== '1' && !fileId) {
+      if (state.folderUrl) loadFileList();
+      else { show($('#noFolderHint'), true); show($('#folderList'), false); $('#fileCountBadge').textContent = '📁 연결 필요'; }
+      return;   // 기본은 목록 화면에서 멈춘다
+    }
+
+    /* 2) fileId / auto=1 → 바로 작성 화면 */
+    var url = (state.folderUrl || '').trim();
+    if (!url) {
+      note('📁 구글 드라이브(Apps Script) URL 이 없습니다. 상단 📁 에서 한 번 연결해 주세요.', false);
+      show($('#noFolderHint'), true);
+      return;
+    }
+    state.loading = true;
+    note(fileId ? '지정한 서류를 여는 중…' : '미발송 최신 서류를 여는 중…', true);
+    try {
+      var got = fileId ? await requestFileById(url, fileId) : await requestLatest(url);
+      if (!fileId) {
+        /* 이미 보낸 파일이면 목록에서 미발송 최신을 다시 고른다 */
+        if (isSent(got)) {
+          try {
+            var list = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=list', 20000);
+            var pick = (list && list.files ? list.files : []).filter(function (f) { return !isSent(f); })[0];
+            if (pick) got = await requestFileById(url, pick.id);
+          } catch (e) { }
+        }
+      }
+      await loadPdfBytes(got.bytes, got.name, { silent: true, fileId: got.id });
+      show($('#autoNote'), false);
+    } catch (e) {
+      note('자동으로 열지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') + '<br><span style="color:#5d6b7d">아래 목록에서 골라 주세요.</span>', false);
+      if (state.folderUrl) loadFileList();
+    } finally {
+      state.loading = false;
     }
   }
 
@@ -516,7 +703,6 @@
 
   /* ---------------- 초기화 ---------------- */
   function init() {
-    renderItems();
     syncDateInputs();
     bindFax();
     $('#inFax').value = state.fax;
@@ -525,35 +711,15 @@
     pads.g1 = createPad($('#padG1'), $('#hintG1'), 'guardian1');
     pads.g2 = createPad($('#padG2'), $('#hintG2'), 'guardian2');
 
-    $('#dropZone').addEventListener('click', function () { $('#fileInput').click(); });
+    $('#btnPickFile').addEventListener('click', function () { $('#fileInput').click(); });
     $('#fileInput').addEventListener('change', async function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
       try { await loadPdfBytes(await readFileBytes(f), f.name); }
       catch (err) { toast('파일을 여는 데 실패했습니다.'); }
     });
-    ['dragenter', 'dragover'].forEach(function (ev) {
-      $('#dropZone').addEventListener(ev, function (e) { e.preventDefault(); $('#dropZone').classList.add('over'); });
-    });
-    ['dragleave', 'drop'].forEach(function (ev) {
-      $('#dropZone').addEventListener(ev, function (e) { e.preventDefault(); $('#dropZone').classList.remove('over'); });
-    });
-    $('#dropZone').addEventListener('drop', async function (e) {
-      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (!f) return;
-      try { await loadPdfBytes(await readFileBytes(f), f.name); }
-      catch (err) { toast('파일을 여는 데 실패했습니다.'); }
-    });
     $('#btnClearFile').addEventListener('click', clearFile);
 
-    $('#btnAllOn').addEventListener('click', function () {
-      Core.FORM.boxes.forEach(function (b) { state.boxes[b.id] = true; });
-      renderItems(); state.blobKey = '';
-    });
-    $('#btnAllOff').addEventListener('click', function () {
-      Core.FORM.boxes.forEach(function (b) { state.boxes[b.id] = false; });
-      renderItems(); state.blobKey = '';
-    });
     ['#inYear', '#inMonth', '#inDay'].forEach(function (sel) {
       $(sel).addEventListener('input', readDateInputs);
       $(sel).addEventListener('blur', readDateInputs);
@@ -578,8 +744,50 @@
       toast('이름으로 서명합니다: ' + state.name, 2200);
     });
     $('#btnClearSigner').addEventListener('click', function () { pads.signer.clear(); });
-    $('#btnClearG1').addEventListener('click', function () { pads.g1.clear(); });
-    $('#btnClearG2').addEventListener('click', function () { pads.g2.clear(); });
+
+    /* 친권자 이름 입력 + 이름으로 대신 */
+    function bindGuardian(k, padKey, inputSel, hintSel) {
+      var input = $(inputSel);
+      if (input) {
+        input.addEventListener('input', function () {
+          var v = (input.value || '').trim();
+          state.gname[k] = v;
+          state.blobKey = '';
+          var hint = $(hintSel);
+          if (state.usingName[k] && v) pads[padKey].previewName(v);
+          if (!state.sig[k] && hint) {
+            hint.style.display = '';
+            hint.textContent = v
+              ? v + ' 이름으로 서명됩니다 · 직접 쓰려면 여기에'
+              : (k === 'guardian1' ? '친권자1 서명' : '친권자2 서명 (없으면 비워 두세요)');
+          }
+        });
+      }
+      return function useName() {
+        var v = input ? (input.value || '').trim() : '';
+        if (!v && state.name) { v = state.name; if (input) input.value = v; }
+        if (!v) {
+          var ask = window.prompt((k === 'guardian1' ? '친권자1' : '친권자2') + ' 이름을 입력하세요', '');
+          if (!ask) return;
+          v = ask.trim();
+          if (input) input.value = v;
+        }
+        state.gname[k] = v;
+        state.usingName[k] = true;
+        state.blobKey = '';
+        if (state.sig[k]) { /* 손글씨를 지우고 이름으로 바꿔 준다 */ }
+        state.sig[k] = null;
+        pads[padKey].previewName(v);
+        toast('이름으로 서명합니다: ' + v, 2200);
+      };
+    }
+    var useG1 = bindGuardian('guardian1', 'g1', '#inG1Name', '#hintG1');
+    var useG2 = bindGuardian('guardian2', 'g2', '#inG2Name', '#hintG2');
+    $('#btnTypeG1').addEventListener('click', useG1);
+    $('#btnTypeG2').addEventListener('click', useG2);
+
+    $('#btnClearG1').addEventListener('click', function () { pads.g1.clear(); state.usingName.guardian1 = false; });
+    $('#btnClearG2').addEventListener('click', function () { pads.g2.clear(); state.usingName.guardian2 = false; });
 
     $('#chkGuardian').addEventListener('change', function (e) {
       state.guardian = e.target.checked;
@@ -609,14 +817,19 @@
     $('#inAppsUrl').value = state.folderUrl;
     $('#btnFolder').addEventListener('click', function () {
       $('#sheetFolder').classList.add('show');
-      if (state.folderUrl) listFolder();
     });
     $('#btnFolderSave').addEventListener('click', function () {
       state.folderUrl = ($('#inAppsUrl').value || '').trim();
       try { localStorage.setItem(LS_FOLDER, state.folderUrl); } catch (e) { }
-      toast(state.folderUrl ? '저장했습니다. [파일 목록]을 눌러 확인하세요.' : 'URL을 비웠습니다.');
+      toast(state.folderUrl ? '저장했습니다. 목록을 불러옵니다.' : 'URL을 비웠습니다.');
+      closeSheet($('#sheetFolder'));
+      if (state.folderUrl) loadFileList(); else clearFile();
     });
-    $('#btnFolderList').addEventListener('click', listFolder);
+    $('#btnFolderList').addEventListener('click', function () {
+      if (!state.folderUrl) { toast('URL을 먼저 저장해 주세요.'); return; }
+      closeSheet($('#sheetFolder'));
+      loadFileList();
+    });
     $('#btnSheetClose').addEventListener('click', function () { closeSheet($('#sheetFolder')); });
     $('#btnHelp').addEventListener('click', function () { $('#sheetHelp').classList.add('show'); });
     $('#btnHelpClose').addEventListener('click', function () { closeSheet($('#sheetHelp')); });
@@ -626,9 +839,12 @@
 
     window.addEventListener('resize', function () {
       Object.keys(pads).forEach(function (k) {
-        if (pads[k] && !$('#cardSign').classList.contains('hidden')) pads[k].resize();
+        if (pads[k] && !$('#cardWrite').classList.contains('hidden')) pads[k].resize();
       });
     });
+
+    /* 열자마자: 목록(기본) 또는 ?fileId= 로 지정한 서류의 작성 화면 */
+    boot();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

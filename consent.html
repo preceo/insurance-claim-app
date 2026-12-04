@@ -135,6 +135,13 @@
     position:absolute;left:0;right:0;top:64px;text-align:center;color:#9aa7b8;font-size:13px;pointer-events:none
   }
   .padbox{position:relative}
+  .autonote{
+    display:flex;align-items:center;gap:8px;margin-top:10px;padding:10px 12px;border-radius:11px;
+    background:#eef4fc;border:1px solid #d7e4f5;color:#1f4b7d;font-size:12.5px;line-height:1.35
+  }
+  .autonote b{font-weight:700}
+  .autonote .sp{width:14px;height:14px;border-radius:50%;border:2px solid #9dbbe0;border-top-color:#1f4b7d;animation:spin .9s linear infinite;flex:0 0 auto}
+  @keyframes spin{to{transform:rotate(360deg)}}
   .toggleline{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;margin-top:16px;background:#fbfcfe}
   .toggleline .t{flex:1;font-size:13.5px;font-weight:700;line-height:1.3}
   .toggleline .t small{display:block;font-weight:500;color:var(--sub);font-size:11.5px;margin-top:2px}
@@ -180,12 +187,31 @@
   .steps{margin:0 0 14px;padding-left:18px;font-size:12.5px;color:var(--sub);line-height:1.6}
   .filelist{display:flex;flex-direction:column;gap:8px;margin-top:12px;max-height:46vh;overflow:auto}
   .fileitem{
-    display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:11px;
-    background:#fff;cursor:pointer;text-align:left;width:100%;font:inherit;color:inherit
+    display:flex;align-items:center;gap:8px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;
+    background:#fff;text-align:left;width:100%;font:inherit;color:inherit
   }
-  .fileitem:active{background:#f1f5fa}
-  .fileitem .nm{flex:1;min-width:0;font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .fileitem .dt{font-size:11.5px;color:var(--sub);flex:0 0 auto}
+  .fileitem.sent{background:#fafbfd;opacity:.72}
+  .fileitem .nmbt{
+    all:unset;flex:1;min-width:0;cursor:pointer;display:block
+  }
+  .fileitem .nm{
+    display:block;font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+  }
+  .fileitem .dt{display:block;font-size:11.5px;color:var(--sub);margin-top:2px}
+  .fileitem .go{
+    flex:0 0 auto;border:0;border-radius:10px;background:var(--kb);color:#fff;font-size:12.5px;font-weight:800;
+    padding:10px 12px;cursor:pointer;letter-spacing:-.2px
+  }
+  .fileitem .go:active{background:var(--kb2)}
+  .fileitem .markbtn{
+    flex:0 0 auto;border:1px solid #dfe6ef;border-radius:10px;background:#fff;color:#5d6b7d;
+    font-size:11.5px;font-weight:700;padding:9px 9px;cursor:pointer
+  }
+  .sentbadge{
+    display:inline-block;margin-left:6px;padding:1px 6px;border-radius:99px;background:#eef2f8;color:#6b7a8c;
+    font-size:10.5px;font-weight:700;vertical-align:1px
+  }
+  .senttoggle{display:block;margin:10px auto 0}
   .empty{color:var(--sub);font-size:12.5px;text-align:center;padding:14px 0}
   .badge{display:inline-block;padding:2px 7px;border-radius:99px;background:#eaf1fb;color:#2a5a92;font-size:11px;font-weight:700;margin-left:6px;vertical-align:1px}
   .ver{font-size:11px;color:#93a1b4;text-align:center;padding:6px 0 2px}
@@ -201,7 +227,7 @@
     <span class="brand-mark">KB</span>
     <div class="brand-text">
       <strong>가설동 동의서</strong>
-      <span>동의 체크 · 날짜 · 서명 → 모바일팩스</span>
+      <span>날짜 자동 · 서명 → 모바일팩스</span>
     </div>
   </div>
   <div class="top-actions">
@@ -212,43 +238,37 @@
 
 <main>
 
-  <!-- 1. 불러오기 -->
-  <section class="card" id="cardLoad">
-    <h2><span class="n">1</span>동의서 PDF 불러오기</h2>
-    <p class="sub">KB 가설동 폰에서 출력한 3쪽짜리 PDF를 올리면 체크·날짜·서명 칸을 자동으로 채웁니다.</p>
+  <!-- 1. 가설동 폴더 파일 목록 (첫 화면) -->
+  <section class="card" id="cardFiles">
+    <h2><span class="n">1</span>가설동 동의서 <span class="badge" id="fileCountBadge">불러오는 중</span></h2>
+    <p class="sub" id="filesSub">아직 보내지 않은 동의서입니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다.</p>
 
-    <div id="loadedBar" class="filebar hidden">
-      <span class="ic">📄</span>
-      <div class="t"><b id="loadedName">-</b><span id="loadedMeta">-</span></div>
-      <button id="btnClearFile" class="btn sm ghost">다른 파일</button>
-    </div>
+    <div id="autoNote" class="autonote hidden"></div>
+    <div class="list" id="folderList"></div>
 
-    <div id="dropZone" class="drop">
-      <div class="big">📄</div>
-      <strong>PDF 파일 선택</strong>
-      <span>폰에 저장된 PDF · 드라이브에서 내려받은 파일</span>
+    <div class="row" style="margin-top:12px">
+      <button class="btn line" id="btnPickFile">📄 PDF 파일 직접 선택</button>
     </div>
     <input id="fileInput" type="file" accept="application/pdf,.pdf" class="hidden" />
-
-    <dl class="facts hidden" id="facts">
-      <dt>고객명</dt><dd id="factName">-</dd>
-      <dt>팩스번호</dt><dd id="factFax">-</dd>
-      <dt>쪽수</dt><dd id="factPages">3쪽</dd>
-    </dl>
+    <p class="sub hidden" id="noFolderHint" style="margin:12px 0 0">상단 <b>📁</b> 버튼에서 구글 드라이브 ‘가설동’ 폴더를 연결하면 서류 목록이 자동으로 뜹니다.</p>
   </section>
 
-  <!-- 2. 동의 항목 -->
-  <section class="card hidden" id="cardItems">
-    <h2><span class="n">2</span>동의 체크 <span class="badge">기본 전부 동의함</span></h2>
-    <p class="sub">KB 양식의 9개 <b>동의함</b> 칸입니다. 끄면 그 칸은 비워 둡니다.</p>
-    <div class="secrow">
-      <b>동의 항목</b>
-      <div class="btns">
-        <button class="linkbtn" id="btnAllOn">전체 선택</button>
-        <button class="linkbtn" id="btnAllOff">전체 해제</button>
-      </div>
+  <!-- 2. 동의서 작성 -->
+  <section class="card hidden" id="cardWrite">
+    <h2><span class="n">2</span>동의서 작성 <span class="badge" id="writeBadge">오늘 날짜 · 동의함 자동</span></h2>
+    <p class="sub">3쪽 표의 <b>성명·서명(인)</b> 칸에 들어갑니다. 손가락으로 서명하고 <b>공유(모바일팩스)</b>를 누르세요.</p>
+
+    <div id="loadedBar" class="filebar">
+      <span class="ic">📄</span>
+      <div class="t"><b id="loadedName">-</b><span id="loadedMeta">-</span></div>
+      <button id="btnClearFile" class="btn sm ghost">목록으로</button>
     </div>
-    <div class="list" id="itemList"></div>
+
+    <dl class="facts" id="facts">
+      <dt>고객명</dt><dd id="factName">-</dd>
+      <dt>작성일</dt><dd id="factDate">-</dd>
+      <dt>팩스번호</dt><dd id="factFax">-</dd>
+    </dl>
 
     <div class="datebox">
       <span class="pre">20</span>
@@ -260,12 +280,18 @@
       <span>일</span>
       <button class="linkbtn" id="btnToday" style="margin-left:auto">오늘 날짜</button>
     </div>
-  </section>
 
-  <!-- 3. 서명 -->
-  <section class="card hidden" id="cardSign">
-    <h2><span class="n">3</span>서명</h2>
-    <p class="sub">3쪽 표의 <b>동의자 → 서명(인)</b> 칸에 들어갑니다. 손가락으로 서명하세요.</p>
+    <div class="faxbox" style="margin-top:12px">
+      <div>
+        <small>모바일팩스 수신번호</small>
+        <div class="n" id="faxShow">0505-136-4945</div>
+      </div>
+      <button class="btn sm line" id="btnFaxCopy">복사</button>
+    </div>
+    <div class="field">
+      <label for="inFax">수신번호가 다르면 고쳐 주세요</label>
+      <input id="inFax" inputmode="tel" placeholder="0505-136-4945" />
+    </div>
 
     <div class="padwrap">
       <div class="padtop">
@@ -283,7 +309,7 @@
 
     <div class="toggleline">
       <div class="t">만 14세 미만 — 법정대리인(친권자) 서명 추가
-        <small>켜면 아래 친권자1·2 서명 칸이 열립니다</small>
+        <small>켜면 아래 친권자1·2 이름·서명 칸이 열립니다</small>
       </div>
       <label class="sw"><input type="checkbox" id="chkGuardian" /><i></i></label>
     </div>
@@ -292,7 +318,14 @@
       <div class="padwrap">
         <div class="padtop">
           <div class="who">법정대리인(친권자)1 <small>(인)</small></div>
-          <div class="btns"><button class="linkbtn" id="btnClearG1">지우기</button></div>
+          <div class="btns">
+            <button class="linkbtn" id="btnTypeG1">이름으로 대신</button>
+            <button class="linkbtn" id="btnClearG1">지우기</button>
+          </div>
+        </div>
+        <div class="field gname">
+          <label for="inG1Name">친권자1 이름</label>
+          <input id="inG1Name" type="text" autocomplete="off" autocapitalize="off" placeholder="예: 김영희" />
         </div>
         <div class="padbox">
           <canvas class="pad" id="padG1" aria-label="법정대리인 친권자1 서명 입력란"></canvas>
@@ -302,32 +335,21 @@
       <div class="padwrap">
         <div class="padtop">
           <div class="who">법정대리인(친권자)2 <small>(인)</small></div>
-          <div class="btns"><button class="linkbtn" id="btnClearG2">지우기</button></div>
+          <div class="btns">
+            <button class="linkbtn" id="btnTypeG2">이름으로 대신</button>
+            <button class="linkbtn" id="btnClearG2">지우기</button>
+          </div>
+        </div>
+        <div class="field gname">
+          <label for="inG2Name">친권자2 이름</label>
+          <input id="inG2Name" type="text" autocomplete="off" autocapitalize="off" placeholder="예: 정진규" />
         </div>
         <div class="padbox">
           <canvas class="pad" id="padG2" aria-label="법정대리인 친권자2 서명 입력란"></canvas>
           <div class="padhint" id="hintG2">친권자2 서명 (없으면 비워 두세요)</div>
         </div>
       </div>
-    </div>
-  </section>
-
-  <!-- 4. 보내기 -->
-  <section class="card hidden" id="cardSend">
-    <h2><span class="n">4</span>완성 · 보내기</h2>
-    <p class="sub">아래 <b>공유(모바일팩스)</b>를 누르면 팩스번호가 복사되고 PDF가 공유 창으로 넘어갑니다.</p>
-
-    <div class="faxbox">
-      <div>
-        <small>모바일팩스 수신번호</small>
-        <div class="n" id="faxShow">0505-136-4945</div>
-      </div>
-      <button class="btn sm line" id="btnFaxCopy">복사</button>
-    </div>
-
-    <div class="field">
-      <label for="inFax">수신번호가 다르면 고쳐 주세요</label>
-      <input id="inFax" inputmode="tel" placeholder="0505-136-4945" />
+      <p class="sub" style="margin:6px 0 0">이름만 적어도 그 이름이 서명으로 들어갑니다. 직접 손글씨로 쓰면 손글씨가 우선합니다.</p>
     </div>
 
     <div class="row" style="margin-top:14px">
@@ -340,7 +362,6 @@
     </div>
   </section>
 
-  <div class="ver">consent v1.0.4 · 클레임메이트</div>
 </main>
 
 <div class="bottombar hidden" id="bottomBar">
@@ -352,7 +373,7 @@
 <div class="sheet" id="sheetFolder">
   <div class="panel">
     <h3>구글 드라이브 ‘가설동’ 폴더</h3>
-    <p>한 번만 연결해 두면 폴더에 새로 올라온 동의서를 눌러서 바로 열 수 있습니다.</p>
+    <p>한 번만 연결해 두면 첫 화면에 ‘가설동’ 폴더의 동의서 목록이 자동으로 뜹니다.</p>
     <div class="field" style="margin-top:0">
       <label for="inAppsUrl">Apps Script 웹앱 URL (…/exec)</label>
       <input id="inAppsUrl" placeholder="https://script.google.com/macros/s/.../exec" inputmode="url" />
@@ -360,9 +381,8 @@
     </div>
     <div class="row" style="margin-top:12px">
       <button class="btn line" id="btnFolderSave">저장</button>
-      <button class="btn ghost" id="btnFolderList">파일 목록</button>
+      <button class="btn ghost" id="btnFolderList">목록 새로고침</button>
     </div>
-    <div class="filelist" id="folderList"></div>
     <div class="row" style="margin-top:14px">
       <button class="btn" id="btnSheetClose">닫기</button>
     </div>
@@ -374,9 +394,9 @@
   <div class="panel">
     <h3>사용 순서</h3>
     <ol class="steps">
-      <li>폰에서 출력한 KB <b>가설동</b> 동의서 PDF를 <b>PDF 파일 선택</b>으로 올립니다.</li>
+      <li>앱을 열면 <b>가설동 폴더의 가장 최신 동의서</b>가 자동으로 올라옵니다. (📁 폴더를 한 번 연결해 둔 경우 · 다른 서류는 <b>다른 파일</b>)</li>
       <li>동의함 9곳이 자동 체크되고 오늘 날짜가 들어갑니다. 필요 없는 칸은 꺼 주세요.</li>
-      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. (만 14세 미만이면 친권자 서명도)</li>
+      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. (만 14세 미만이면 친권자 서명도 — 이름을 적고 <b>이름으로 대신</b>을 눌러도 됩니다)</li>
       <li><b>공유(모바일팩스)</b> → 팩스번호가 복사됩니다 → 모바일팩스 앱에서 PDF를 고르고 번호를 붙여넣어 전송.</li>
     </ol>
     <p>* 완성된 PDF는 이 기기 밖으로 저절로 저장되지 않습니다. 공유·다운로드한 파일만 남습니다.</p>
@@ -390,7 +410,7 @@
 
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
-<script src="consent-core.js?v=1.0.4"></script>
-<script src="consent.js?v=1.0.4"></script>
+<script src="consent-core.js?v=1.1.0"></script>
+<script src="consent.js?v=1.1.0"></script>
 </body>
 </html>
