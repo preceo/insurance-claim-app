@@ -659,9 +659,8 @@
 
     /* 1) 목록 먼저 */
     if (auto !== '1' && !fileId) {
-      if (state.folderUrl) loadFileList();
-      else { show($('#noFolderHint'), true); show($('#folderList'), false); $('#fileCountBadge').textContent = '📁 연결 필요'; }
-      return;   // 기본은 목록 화면에서 멈춘다
+      loadFileList();   // 폴더 미연결이면 안내 문구만 (loadFileList 안에서 분기)
+      return;           // 기본은 목록 화면에서 멈춘다
     }
 
     /* 2) fileId / auto=1 → 바로 작성 화면 */
