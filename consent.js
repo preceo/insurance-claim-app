@@ -141,7 +141,7 @@
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#12233a';
-      ctx.lineWidth = Math.max(2.2, 2.6 * dpr) * 0.82;
+      ctx.lineWidth = 3.0 * dpr;
       if (prev) drawImage(prev);
     }
     function drawImage(dataUrl) {
