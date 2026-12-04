@@ -2140,7 +2140,9 @@
         await navigator.share({ files: [file], title: r.name });
       } catch (e) { /* 사용자가 취소 */ }
     } else {
-      toast('이 브라우저는 파일 공유를 지원하지 않습니다. 다운로드 후 모바일팩스로 보내세요.', 3200);
+      // 임베드(iframe)·PC처럼 파일 공유가 막힌 화면: 이 기기에 저장해 모바일팩스 앱에서 고르게 한다
+      saveResultAt(i);
+      toast('이 화면에서는 바로 공유가 안 됩니다. PDF를 이 기기에 저장했으니 모바일팩스 앱에서 파일을 골라 보내세요.', 4600);
     }
   }
 
@@ -2210,7 +2212,8 @@
         await navigator.share({ files: [file], title: state.pdfName });
       } catch (e) { /* 사용자가 취소 */ }
     } else {
-      toast('이 브라우저는 파일 공유를 지원하지 않습니다. 다운로드 후 모바일팩스로 보내세요.', 3200);
+      saveResultAt(0);
+      toast('이 화면에서는 바로 공유가 안 됩니다. PDF를 이 기기에 저장했으니 모바일팩스 앱에서 파일을 골라 보내세요.', 4600);
     }
   }
 
