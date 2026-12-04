@@ -1,11 +1,12 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.7.0)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.7.1)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
    - v1.5: 구글 시트 연동 패널, 시트 고객 불러오기, 발행 시 자동 기록
    - v1.6: 첨부 사진 가장자리 조정(원근 보정·회전·스캔 보정) — crop.js
    - v1.7: 여러 보험사 동시 선택(토글) → 한 번의 입력·서명·첨부로 보험사별 PDF 발행
+   - v1.7.1: 보험사별 카드에 다운로드·공유(모바일팩스)·시트 기록 저장·미리보기·팩스 복사 전체 메뉴
    ============================================================ */
 (function () {
   'use strict';
@@ -15,7 +16,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.7.1';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -2025,8 +2026,9 @@
           const okCount = made.filter((r) => r.rec && r.rec.sheetSaved).length;
           note.textContent = okCount === made.length
             ? '✅ 시트에 보험사별로 ' + made.length + '건 기록했습니다 · 고객정보 1건 갱신'
-            : '⚠️ 시트 기록 ' + okCount + '/' + made.length + '건만 성공했습니다. [시트에 기록 저장]을 다시 눌러 주세요.';
+            : '⚠️ 시트 기록 ' + okCount + '/' + made.length + '건만 성공했습니다. 각 카드의 [시트에 기록 저장]을 다시 눌러 주세요.';
         }
+        updateCardSheetButtons();
       }
     } catch (e) {
       console.error(e);
@@ -2058,11 +2060,12 @@
       : '청구서가 완성되었습니다';
     $('#resultMeta').textContent = multi
       ? list.map((r) => r.tpl.shortName || r.tpl.insurer).join(' · ') +
-        ' · 보험사별로 따로 저장하거나 아래 [전체 PDF 한 번에 저장]을 누르세요.'
+        ' · 카드마다 저장·공유·시트 기록을 바로 누를 수 있습니다.'
       : (list[0].name + ' · ' + list[0].pages + '페이지 · ' + fmtSize(list[0].bytes));
     list.forEach((r, i) => {
       if (!multi) return;   // 1곳만 골랐을 때는 예전 화면 그대로
       const t = r.tpl || {};
+      const saved = !!(r.rec && r.rec.sheetSaved);
       const card = document.createElement('div');
       card.className = 'res-card';
       card.innerHTML =
@@ -2071,13 +2074,18 @@
             esc((t.insurer || '').slice(0, 2)) + '</div>' +
           '<div class="res-body"><strong>' + esc(t.shortName || t.insurer || '보험사') + '</strong>' +
             '<span class="res-file">' + esc(r.name) + '</span>' +
-            '<span class="res-meta">' + r.pages + '페이지 · ' + fmtSize(r.bytes) +
-              (t.fax ? ' · 📠 ' + esc(t.fax) : '') + '</span></div>' +
+            '<span class="res-meta">' + r.pages + '페이지 · ' + fmtSize(r.bytes) + '</span></div>' +
         '</div>' +
+        (t.fax
+          ? '<div class="res-fax"><span class="res-fax-num">📠 ' + esc(t.fax) + '</span>' +
+              '<button class="btn btn-ghost btn-xs" data-act="fax" data-i="' + i + '">팩스 복사</button></div>'
+          : '') +
         '<div class="res-actions">' +
-          '<a class="btn btn-primary btn-sm" href="' + r.url + '" download="' + esc(r.name) + '">저장</a>' +
+          '<a class="btn btn-primary btn-sm" href="' + r.url + '" download="' + esc(r.name) + '">⬇️ 다운로드</a>' +
           '<button class="btn btn-ghost btn-sm" data-act="preview" data-i="' + i + '">👁 미리보기</button>' +
-          (t.fax ? '<button class="btn btn-ghost btn-sm" data-act="fax" data-i="' + i + '">📠 팩스 복사</button>' : '') +
+          '<button class="btn btn-ghost btn-sm" data-act="share" data-i="' + i + '">📤 공유(모바일팩스)</button>' +
+          '<button class="btn btn-ghost btn-sm' + (saved ? ' is-on' : '') + '" data-act="sheet" data-i="' + i + '">' +
+            (saved ? '✅ 시트 저장됨' : '☁️ 시트에 기록 저장') + '</button>' +
         '</div>';
       wrap.appendChild(card);
     });
@@ -2089,10 +2097,68 @@
       dl.classList.toggle('btn-wide', multi);
     }
     if ($('#btnPreview')) $('#btnPreview').classList.toggle('hidden', multi);
-    if ($('#btnShare')) $('#btnShare').textContent = multi
-      ? '📤 공유(' + (list[0].tpl.shortName || list[0].tpl.insurer) + ')'
-      : '📤 공유(모바일팩스)';
+    // 여러 보험사일 때는 카드마다 공유·시트 저장이 있으므로 하단의 1개사 전용 버튼은 감춘다
+    if ($('#btnShare')) {
+      $('#btnShare').classList.toggle('hidden', multi);
+      $('#btnShare').textContent = '📤 공유(모바일팩스)';
+    }
+    if ($('#btnDrive')) $('#btnDrive').classList.toggle('hidden', multi);
     $('#driveStatus').textContent = '';
+    updateCardSheetButtons();
+  }
+
+  /* 카드별 [시트에 기록 저장] 버튼을 저장 상태에 맞춘다 */
+  function updateCardSheetButtons() {
+    const wrap = $('#resultCards');
+    if (!wrap) return;
+    $$('[data-act="sheet"]', wrap).forEach((btn) => {
+      const r = state.results[Number(btn.dataset.i)];
+      if (!r) return;
+      const saved = !!(r.rec && r.rec.sheetSaved);
+      btn.textContent = saved ? '✅ 시트 저장됨' : '☁️ 시트에 기록 저장';
+      btn.classList.toggle('is-on', saved);
+      btn.disabled = false;
+    });
+  }
+
+  /* 카드별 [공유(모바일팩스)] — 그 보험사 PDF 파일을 그대로 공유 */
+  async function shareResultAt(i) {
+    const r = state.results[i];
+    if (!r || !r.blob) { toast('먼저 청구서를 만드세요.'); return; }
+    const tpl = r.tpl || {};
+    const fax = tpl.fax || '';
+    const faxName = tpl.shortName || tpl.insurer || '보험사';
+    if (fax) {
+      const ok = await copyText(fax);
+      toast(ok
+        ? faxName + ' : ' + fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요'
+        : faxName + ' : ' + fax + ' — 복사가 안 되면 카드의 번호를 직접 입력하세요', 4200);
+    }
+    const file = new File([r.blob], r.name, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: r.name });
+      } catch (e) { /* 사용자가 취소 */ }
+    } else {
+      toast('이 브라우저는 파일 공유를 지원하지 않습니다. 다운로드 후 모바일팩스로 보내세요.', 3200);
+    }
+  }
+
+  /* 카드별 [시트에 기록 저장] — 그 보험사 건만 저장 */
+  async function saveResultToSheetAt(i, btn) {
+    const r = state.results[i];
+    if (!r) return null;
+    const name = (r.tpl && (r.tpl.shortName || r.tpl.insurer)) || '보험사';
+    if (!sheetConnected()) { toast('☁️ 구글 시트를 먼저 연결하세요.'); openSheetModal(); return null; }
+    if (r.rec && r.rec.sheetSaved) {
+      toast(name + ' 건은 이미 시트에 기록되어 있습니다.', 2400);
+      updateCardSheetButtons();
+      return null;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 저장 중…'; }
+    const res = await saveClaimToSheet(r, r.rec, r.tpl);
+    updateCardSheetButtons();
+    return res;
   }
 
   function saveResultAt(i) {
@@ -2585,7 +2651,7 @@
       window.open(url, '_blank');
     });
 
-    // 여러 보험사 발행 결과 — 카드별 미리보기·팩스 복사, 전체 저장, 추가 작성
+    // 여러 보험사 발행 결과 — 카드별 다운로드·공유·시트 저장·미리보기·팩스 복사, 전체 저장, 추가 작성
     $('#btnDownload').addEventListener('click', saveAllResults);
     $('#btnAgain').addEventListener('click', againWithOtherInsurer);
     $('#resultCards').addEventListener('click', (ev) => {
@@ -2596,6 +2662,10 @@
       if (!r) return;
       if (btn.dataset.act === 'preview') {
         window.open(r.url, '_blank');
+      } else if (btn.dataset.act === 'share') {
+        shareResultAt(i);
+      } else if (btn.dataset.act === 'sheet') {
+        saveResultToSheetAt(i, btn);
       } else if (btn.dataset.act === 'fax') {
         const fax = (r.tpl && r.tpl.fax) || '';
         if (!fax) return;

@@ -612,11 +612,17 @@ body.crop-open { overflow: hidden; }
   overflow: hidden; text-overflow: ellipsis;
 }
 .res-meta { font-size: 11.5px; color: #0e7c66; font-weight: 600; margin-top: 2px; }
-.res-actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 10px; }
-.res-actions .btn { text-align: center; text-decoration: none; padding: 9px 4px; font-size: 12px; }
+.res-fax { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px;
+  border-radius: 9px; background: #f4faf7; border: 1px dashed #cfe7de; }
+.res-fax-num { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: #145c4c;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn-xs { padding: 5px 10px; font-size: 11.5px; border-radius: 8px; }
+.res-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
+.res-actions .btn { text-align: center; text-decoration: none; padding: 9px 4px; font-size: 11.5px; }
+.res-actions .btn.is-on { color: #0b6b58; border-color: #9fd8c8; background: #e7f6f0; }
 .result-actions .btn-again { grid-column: 1 / -1; }
 @media (max-width: 380px) {
-  .res-actions { grid-template-columns: 1fr 1fr; }
+  .res-actions .btn { font-size: 11px; padding: 9px 2px; }
 }
 
 #resultBox { scroll-margin-top: 122px; }
