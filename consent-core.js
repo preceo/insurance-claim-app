@@ -10,7 +10,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var VERSION = '1.0.0';
+  var VERSION = '1.0.1';
 
   /* ---------- 실측 좌표 (20261205_정진규_가설동.pdf, 595x842pt) ----------
      체크박스: KB 양식의 주황 테두리 네모의 바깥 테두리 실측값.
@@ -218,9 +218,14 @@
 
   async function inflateBytes(bytes, mode) {
     if (typeof DecompressionStream === 'undefined') return null;
+    // 스트림 끝에 붙은 개행(\r\n)은 압축 데이터가 아니다. 그대로 넣으면 Chrome 의
+    // DecompressionStream 이 "Failed to fetch" 로 실패한다(Node 는 넘어간다).
+    var end = bytes.length;
+    while (end > 0 && (bytes[end - 1] === 0x0a || bytes[end - 1] === 0x0d || bytes[end - 1] === 0x20)) end--;
+    var view = bytes.subarray(0, end);
     try {
       var ds = new DecompressionStream(mode);
-      var res = new Response(new Blob([bytes]).stream().pipeThrough(ds));
+      var res = new Response(new Blob([view]).stream().pipeThrough(ds));
       var ab = await res.arrayBuffer();
       return new Uint8Array(ab);
     } catch (e) { return null; }
@@ -297,6 +302,9 @@
       var eIdx = latin.indexOf('endstream', dataStart);
       if (eIdx < 0) continue;
       var raw = u8.subarray(dataStart, eIdx);
+      var rawEnd = raw.length;
+      while (rawEnd > 0 && (raw[rawEnd - 1] === 0x0a || raw[rawEnd - 1] === 0x0d)) rawEnd--;
+      raw = raw.subarray(0, rawEnd);
       var txt = '';
       var asText = bytesToLatin1(raw.subarray(0, Math.min(raw.length, 4000)));
       if (/beginbfchar|beginbfrange|BT\b|Tj\b/.test(asText)) {
