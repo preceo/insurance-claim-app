@@ -2282,7 +2282,6 @@
       signNameC: signerName,
       contractorSignName: cName,
       contractorSignName5: cName,
-      borrowerName: cust.name,
       beneficiaryName: beneficiaryName,
       beneficiaryName5: beneficiaryName,
       beneficiaryRelation: cRelation
