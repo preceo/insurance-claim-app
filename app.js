@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.3.2';
+  const APP_VERSION = '1.4.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -1255,8 +1255,10 @@
 
       // 한 글자씩 칸에 맞춰 기재 (주민번호 13칸 등)
       if (f.type === 'digits') {
-        const src = f.from === 'phone' ? digitsOnly(cust.phone) : rrn;
+        const src = f.from === 'phone' ? digitsOnly(cust.phone)
+          : (f.from === 'account' ? digitsOnly(autoAccount ? '' : $('#fAccount').value) : rrn);
         const centers = f.centers || [];
+        if (!src) continue;
         if (f.from === 'phone' && src.length !== centers.length) {
           const fallback = cust.phone || '';
           const sz = fitSize(font, fallback, f.size, f.fallbackMaxWidth);
@@ -1309,7 +1311,7 @@
         if (dateParts.mi && p.minute != null) putDate(String(Number(dateParts.mi)), p.minute);
         continue;
       }
-      if (key === 'writeDate' || key === 'writeDate5' || key === 'writeDate1') {
+      if (key.indexOf('writeDate') === 0) {
         const p = f.parts || {};
         const putDate = (s, tgt) => {
           if (!s || tgt == null) return;
@@ -1343,21 +1345,38 @@
       if (val == null && key.indexOf('signName') === 0) val = cust.name;
       if (val == null && key.indexOf('beneficiaryName') === 0) val = beneficiaryName;
       if (!val) continue;
+      // 병원명/진료과가 나뉜 칸: '병원명 진료과'를 공백 기준으로 나누어 기재
+      if (f.dept) {
+        const sp = val.lastIndexOf(' ');
+        const head = sp > 0 ? val.slice(0, sp) : val;
+        const tail = sp > 0 ? val.slice(sp + 1) : '';
+        const hs = fitSize(font, head, f.size || 10, f.maxWidth);
+        page.drawText(head, { x: f.x, y: baseY, size: hs, font, color: ink });
+        if (tail) {
+          const d = f.dept;
+          const ds = fitSize(font, tail, d.size || (f.size || 10), d.maxWidth);
+          page.drawText(tail, { x: d.x, y: page.getHeight() - (d.y == null ? f.y : d.y), size: ds, font, color: ink });
+        }
+        continue;
+      }
       let size = f.size || 10;
       size = fitSize(font, val, size, f.maxWidth);
       page.drawText(val, { x: f.x, y: baseY, size, font, color: ink });
     }
 
-    // 체크 표시
-    const pageMark = firstPage;
+    // 체크 표시 — 좌표는 [x, y] 또는 { x, y, page, size } (page는 0부터)
     const drawCheck = (pos, size) => {
       if (!pos) return;
-      const sz = (Array.isArray(pos) && pos[2]) ? pos[2] : (size || tpl.checkSize || 11);
+      const obj = !Array.isArray(pos);
+      const pageMark = obj && pos.page != null ? doc.getPage(pos.page) : firstPage;
+      const cx = obj ? pos.x : pos[0];
+      const cy = obj ? pos.y : pos[1];
+      const sz = (obj && pos.size) ? pos.size : (Array.isArray(pos) && pos[2] ? pos[2] : (size || tpl.checkSize || 11));
       if (tpl.checkCenter) {
         const vw = font.widthOfTextAtSize('V', sz);
-        pageMark.drawText('V', { x: pos[0] - vw / 2, y: pageMark.getHeight() - pos[1] - sz * 0.35, size: sz, font, color: mark });
+        pageMark.drawText('V', { x: cx - vw / 2, y: pageMark.getHeight() - cy - sz * 0.35, size: sz, font, color: mark });
       } else {
-        pageMark.drawText('V', { x: pos[0], y: pageMark.getHeight() - pos[1], size: sz, font, color: mark });
+        pageMark.drawText('V', { x: cx, y: pageMark.getHeight() - cy, size: sz, font, color: mark });
       }
     };
     Object.keys(state.claims).forEach((group) => {
