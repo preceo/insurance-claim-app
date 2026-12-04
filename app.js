@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.6.0)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.6.1)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -14,7 +14,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.6.1';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 

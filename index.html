@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 보험금 청구</title>
-<link rel="stylesheet" href="styles.css?v=1.6.0" />
+<link rel="stylesheet" href="styles.css?v=1.6.1" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -257,7 +257,7 @@
     <section class="panel" data-panel="5">
       <h2 class="panel-title">영수증 · 진단서를 첨부하세요</h2>
       <p class="panel-sub">사진(JPG·PNG)과 PDF를 여러 개 한 번에 고를 수 있습니다. 고른 순서대로 청구서 뒤에 합쳐집니다.
-        사진은 고르면 <strong>가장자리 조정</strong> 화면이 열려 비뚤어진 문서도 반듯하게 펴서 넣을 수 있습니다.</p>
+        사진은 고르면 <strong>가장자리 조정</strong> 화면이 열려 문서 테두리를 <strong>자동으로 잡아</strong> 비뚤어진 문서도 반듯하게 펴서 넣습니다.</p>
       <label class="upload-box" for="fileInput">
         <span class="upload-icon">📎</span>
         <strong>파일 선택</strong>
@@ -430,7 +430,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.6.0 · 손해보험 11개사 · 구글 시트 연동 · 가장자리 조정 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.6.1 · 손해보험 11개사 · 구글 시트 연동 · 가장자리 자동 맞춤 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -515,11 +515,19 @@
       <canvas id="cropCanvas"></canvas>
       <div id="cropHandles" class="crop-handles"></div>
     </div>
-    <p class="crop-tip">초록 핸들을 끌어 문서 네 모서리를 맞추세요 · 안쪽으로 밀면 여백이 잘립니다</p>
+    <p class="crop-tip" id="cropTip">초록 핸들을 끌어 문서 네 모서리를 맞추세요 · 안쪽으로 밀면 여백이 잘립니다</p>
     <div id="cropBusy" class="crop-busy hidden"><span>🪄</span>보정 중…</div>
   </div>
 
   <div class="crop-bottom">
+    <div class="crop-auto-row">
+      <label class="crop-switch">
+        <input type="checkbox" id="cropAuto" checked />
+        <span class="crop-switch-ui" aria-hidden="true"></span>
+        <span class="crop-switch-label">자동 여백 맞춤</span>
+      </label>
+      <span class="crop-auto-state" id="cropAutoState" data-state="idle">테두리 자동</span>
+    </div>
     <div class="crop-modes" id="cropModes">
       <button type="button" data-mode="original" class="on">원본 컬러</button>
       <button type="button" data-mode="sharp">선명한 문서</button>
@@ -528,7 +536,8 @@
     <div class="crop-tools">
       <button type="button" id="cropRotL" class="crop-tool"><span>⟲</span>좌 90°</button>
       <button type="button" id="cropRotR" class="crop-tool"><span>⟳</span>우 90°</button>
-      <button type="button" id="cropReset" class="crop-tool"><span>⛶</span>전체 영역</button>
+      <button type="button" id="cropAutoFit" class="crop-tool crop-tool-auto"><span>✨</span>자동 맞춤</button>
+      <button type="button" id="cropReset" class="crop-tool"><span>⛶</span>전체</button>
       <button type="button" id="cropApply" class="crop-apply">✔ 적용</button>
     </div>
   </div>
@@ -539,7 +548,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.6.0"></script>
-<script src="app.js?v=1.6.0"></script>
+<script src="crop.js?v=1.6.1"></script>
+<script src="app.js?v=1.6.1"></script>
 </body>
 </html>

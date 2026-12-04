@@ -443,7 +443,7 @@ html, body {
 .imp-go { font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }
 .settings-sheet .btn { white-space: nowrap; flex: 0 0 auto; }
 
-/* ===== v1.6.0: 문서 가장자리 조정 ===== */
+/* ===== v1.6.0: 문서 가장자리 조정 / v1.6.1: 자동 여백 맞춤 ===== */
 body.crop-open { overflow: hidden; }
 .crop-modal {
   position: fixed; inset: 0; z-index: 75;
@@ -515,6 +515,36 @@ body.crop-open { overflow: hidden; }
   border-top: 1px solid rgba(255, 255, 255, .07);
   background: rgba(4, 12, 15, .55);
 }
+.crop-auto-row {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 1px 8px;
+}
+.crop-switch {
+  display: inline-flex; align-items: center; gap: 7px;
+  cursor: pointer; font-size: 11.5px; font-weight: 700; color: #cfe0dc;
+}
+.crop-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.crop-switch-ui {
+  position: relative; width: 34px; height: 19px; flex: 0 0 auto;
+  border-radius: 10px; background: rgba(255, 255, 255, .16);
+  border: 1px solid rgba(255, 255, 255, .18);
+  transition: background .15s ease, border-color .15s ease;
+}
+.crop-switch-ui::after {
+  content: ''; position: absolute; top: 2px; left: 2px;
+  width: 13px; height: 13px; border-radius: 50%;
+  background: #c3d6d1; transition: transform .15s ease, background .15s ease;
+}
+.crop-switch input:checked + .crop-switch-ui { background: #19a98b; border-color: #19a98b; }
+.crop-switch input:checked + .crop-switch-ui::after { transform: translateX(15px); background: #fff; }
+.crop-auto-state {
+  margin-left: auto; padding: 3px 8px; border-radius: 8px;
+  font-size: 10.5px; font-weight: 800; letter-spacing: -.2px;
+  background: rgba(255, 255, 255, .07); color: #8fada7;
+}
+.crop-auto-state[data-state="ok"] { background: rgba(63, 224, 140, .16); color: #6cf5a9; }
+.crop-auto-state[data-state="off"] { background: rgba(255, 255, 255, .05); color: #7d9a94; }
+
 .crop-modes { display: flex; gap: 6px; margin-bottom: 8px; }
 .crop-modes button {
   flex: 1; padding: 9px 4px; border-radius: 10px;
@@ -531,6 +561,7 @@ body.crop-open { overflow: hidden; }
   color: #d5e6e2; font-size: 10.5px; font-weight: 700; cursor: pointer;
 }
 .crop-tool span { font-size: 15px; line-height: 1.1; }
+.crop-tool-auto { color: #9df3c8; border-color: rgba(63, 224, 140, .34); background: rgba(63, 224, 140, .09); }
 .crop-apply {
   flex: 1.4; border: 0; border-radius: 11px; background: #19a98b; color: #fff;
   font-size: 14px; font-weight: 800; cursor: pointer;

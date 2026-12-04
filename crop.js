@@ -1,6 +1,8 @@
 /* ============================================================
-   클레임메이트 · 문서 가장자리 조정 (v1.6.0)
+   클레임메이트 · 문서 가장자리 조정 (v1.6.1)
    - 4점 원근 보정: 순수 Canvas 역 호모그래피 워프(외부 라이브러리 없음)
+   - 자동 여백 맞춤: 축소 이미지에서 문서 경계를 찾아 네 꼭짓점을 자동 배치
+     (그레이스케일 → 블러 → Otsu 이분할 → 최대 연결영역 → 볼록 껍질 → 최대면적 사각형 → 에지 스냅)
    - 90° 좌/우 회전, 보정 모드(원본 컬러 · 선명한 문서 · 흑백 스캔)
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
@@ -15,6 +17,7 @@
   const MODES = ['original', 'sharp', 'bw'];
   const MODE_LABEL = { original: '원본 컬러', sharp: '선명한 문서', bw: '흑백 스캔' };
 
+  const AUTO_KEY = 'claim.cropAuto';   // '자동 여백 맞춤' 기본값(ON) 저장
   const S = {
     active: false,
     queue: [], qi: 0, att: null,
@@ -22,7 +25,8 @@
     rot: 0, mode: 'original',
     pts: [], drag: null,
     W: 0, H: 0, dpr: 1,
-    base: null, busy: false, hooks: null
+    base: null, busy: false, hooks: null,
+    auto: true, autoFound: false
   };
   const el = {};
   let ready = false;
@@ -38,6 +42,10 @@
   }
   const fullPts = () => [
     { x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }
+  ];
+  // 자동 감지에 실패했을 때의 안전한 여백(2%)
+  const insetPts = (m) => [
+    { x: m, y: m }, { x: 1 - m, y: m }, { x: 1 - m, y: 1 - m }, { x: m, y: 1 - m }
   ];
   const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
@@ -69,6 +77,339 @@
     return sign !== 0;
   }
 
+  /* ---------------- 자동 여백 맞춤: 문서 경계 감지 ---------------- */
+  const AUTO_MIN_AREA = 0.15;   // 문서가 사진의 15%보다 작으면 신뢰하지 않는다
+  const AUTO_MAX_AREA = 0.95;   // 95%를 넘으면 사진이 문서로 꽉 찬 것으로 보고 전체 영역을 쓴다
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+  function grayOf(data, W, H) {
+    const n = W * H, g = new Float32Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      g[i] = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+    }
+    return g;
+  }
+
+  // 분리형 박스 블러(가장자리 값으로 패딩)
+  function boxBlur(src, W, H, r) {
+    const win = r * 2 + 1, tmp = new Float32Array(W * H), out = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      let sum = 0;
+      for (let k = -r; k <= r; k++) sum += src[row + clamp(k, 0, W - 1)];
+      for (let x = 0; x < W; x++) {
+        tmp[row + x] = sum / win;
+        sum += src[row + clamp(x + r + 1, 0, W - 1)] - src[row + clamp(x - r, 0, W - 1)];
+      }
+    }
+    for (let x = 0; x < W; x++) {
+      let sum = 0;
+      for (let k = -r; k <= r; k++) sum += tmp[clamp(k, 0, H - 1) * W + x];
+      for (let y = 0; y < H; y++) {
+        out[y * W + x] = sum / win;
+        sum += tmp[clamp(y + r + 1, 0, H - 1) * W + x] - tmp[clamp(y - r, 0, H - 1) * W + x];
+      }
+    }
+    return out;
+  }
+
+  function otsuLevel(g) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < g.length; i++) hist[clamp(Math.round(g[i]), 0, 255)]++;
+    const total = g.length;
+    let sum = 0;
+    for (let v = 0; v < 256; v++) sum += v * hist[v];
+    let wB = 0, sumB = 0, best = 128, bestVar = -1;
+    for (let v = 0; v < 256; v++) {
+      wB += hist[v];
+      if (!wB) continue;
+      const wF = total - wB;
+      if (!wF) break;
+      sumB += v * hist[v];
+      const d = sumB / wB - (sum - sumB) / wF;
+      const between = wB * wF * d * d;
+      if (between > bestVar) { bestVar = between; best = v; }
+    }
+    return best;
+  }
+
+  // 4-연결 최대 연결영역의 라벨
+  function biggestRegion(bin, W, H) {
+    const n = W * H, label = new Int32Array(n), stack = new Int32Array(n);
+    let best = 0, bestCount = 0, id = 0;
+    for (let s = 0; s < n; s++) {
+      if (!bin[s] || label[s]) continue;
+      id++;
+      let sp = 0, count = 0;
+      stack[sp++] = s; label[s] = id;
+      while (sp) {
+        const p = stack[--sp];
+        count++;
+        const x = p % W;
+        if (x > 0 && bin[p - 1] && !label[p - 1]) { label[p - 1] = id; stack[sp++] = p - 1; }
+        if (x < W - 1 && bin[p + 1] && !label[p + 1]) { label[p + 1] = id; stack[sp++] = p + 1; }
+        if (p >= W && bin[p - W] && !label[p - W]) { label[p - W] = id; stack[sp++] = p - W; }
+        if (p + W < n && bin[p + W] && !label[p + W]) { label[p + W] = id; stack[sp++] = p + W; }
+      }
+      if (count > bestCount) { bestCount = count; best = id; }
+    }
+    return { label: label, id: best, count: bestCount };
+  }
+
+  // 고른 영역 안쪽의 구멍(글자·표)을 메운다
+  function fillRegion(label, W, H, id) {
+    const n = W * H, outside = new Uint8Array(n), stack = new Int32Array(n);
+    let sp = 0;
+    const push = (p) => { if (!outside[p] && label[p] !== id) { outside[p] = 1; stack[sp++] = p; } };
+    for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
+    while (sp) {
+      const p = stack[--sp], x = p % W;
+      if (x > 0) push(p - 1);
+      if (x < W - 1) push(p + 1);
+      if (p >= W) push(p - W);
+      if (p + W < n) push(p + W);
+    }
+    const mask = new Uint8Array(n);
+    let count = 0;
+    for (let i = 0; i < n; i++) if (!outside[i]) { mask[i] = 1; count++; }
+    return { mask: mask, count: count };
+  }
+
+  function borderPoints(mask, W, H) {
+    const pts = [];
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x;
+        if (!mask[i]) continue;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1 ||
+          !mask[i - 1] || !mask[i + 1] || !mask[i - W] || !mask[i + W]) pts.push([x, y]);
+      }
+    }
+    return pts;
+  }
+
+  function convexHull(pts) {
+    if (pts.length < 3) return [];
+    const p = pts.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (let i = 0; i < p.length; i++) {
+      const q = p[i];
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+      lower.push(q);
+    }
+    const upper = [];
+    for (let i = p.length - 1; i >= 0; i--) {
+      const q = p[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+      upper.push(q);
+    }
+    lower.pop(); upper.pop();
+    return lower.concat(upper);
+  }
+
+  // 껍질 안에서 넓이가 가장 큰 내접 사각형
+  function maxAreaQuad(hull) {
+    const m = hull.length;
+    if (m < 4) return null;
+    const tri2 = (a, b, c) => Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+    let best = null, bestA = 0;
+    for (let i = 0; i < m; i++) {
+      for (let k = i + 2; k < m; k++) {
+        if (i === 0 && k === m - 1) continue;
+        let bj = -1, aj = 0;
+        for (let j = i + 1; j < k; j++) {
+          const a = tri2(hull[i], hull[k], hull[j]);
+          if (a > aj) { aj = a; bj = j; }
+        }
+        let bl = -1, al = 0;
+        for (let l = k + 1; l < m + i; l++) {
+          const a = tri2(hull[k], hull[i], hull[l % m]);
+          if (a > al) { al = a; bl = l; }
+        }
+        if (bj >= 0 && bl >= 0) {
+          const A = aj + al;
+          if (A > bestA) { bestA = A; best = [hull[i], hull[bj], hull[k], hull[bl % m]]; }
+        }
+      }
+    }
+    return best;
+  }
+
+  // 꼭짓점을 좌상·우상·우하·좌하 순서로 정렬
+  function orderQuad(q) {
+    if (q.length !== 4) return null;
+    const s = q.map((p) => p.x + p.y), d = q.map((p) => p.x - p.y);
+    const at = (arr, fn) => arr.reduce((bi, v, i) => (fn(v, arr[bi]) ? i : bi), 0);
+    const tl = at(s, (v, b) => v < b), br = at(s, (v, b) => v > b);
+    const tr = at(d, (v, b) => v > b), bl = at(d, (v, b) => v < b);
+    if (tl === br || tr === bl || tl === tr || tl === bl || br === tr || br === bl) return null;
+    return [q[tl], q[tr], q[br], q[bl]];
+  }
+
+  function sobelMag(g, W, H) {
+    const mag = new Float32Array(W * H);
+    for (let y = 1; y < H - 1; y++) {
+      const row = y * W;
+      for (let x = 1; x < W - 1; x++) {
+        const i = row + x;
+        const gx = (g[i - W + 1] + 2 * g[i + 1] + g[i + W + 1]) - (g[i - W - 1] + 2 * g[i - 1] + g[i + W - 1]);
+        const gy = (g[i + W - 1] + 2 * g[i + W] + g[i + W + 1]) - (g[i - W - 1] + 2 * g[i - W] + g[i - W + 1]);
+        mag[i] = Math.abs(gx) + Math.abs(gy);
+      }
+    }
+    return mag;
+  }
+
+  function fitLine(pts) {
+    if (pts.length < 3) return null;
+    const fit = (list) => {
+      let mx = 0, my = 0;
+      list.forEach((p) => { mx += p.x; my += p.y; });
+      mx /= list.length; my /= list.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      list.forEach((p) => { const dx = p.x - mx, dy = p.y - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
+      const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      return { px: mx, py: my, dx: Math.cos(ang), dy: Math.sin(ang) };
+    };
+    const l0 = fit(pts);
+    const keep = pts.filter((p) => Math.abs((p.x - l0.px) * l0.dy - (p.y - l0.py) * l0.dx) <= 2.5);
+    return fit(keep.length >= 6 ? keep : pts);
+  }
+
+  function lineCross(a, b) {
+    const den = a.dx * b.dy - a.dy * b.dx;
+    if (Math.abs(den) < 1e-6) return null;
+    const t = ((b.px - a.px) * b.dy - (b.py - a.py) * b.dx) / den;
+    return { x: a.px + a.dx * t, y: a.py + a.dy * t };
+  }
+
+  // 추정한 네 변을 실제 에지에 붙인다(±3% 범위에서 가장 센 경사를 찾아 직선 재적합)
+  function snapQuad(pts, mag, W, H) {
+    const P = pts.map((p) => ({ x: p.x * W, y: p.y * H }));
+    const reach = Math.max(2, Math.round(Math.min(W, H) * 0.03));
+    const lines = [];
+    for (let i = 0; i < 4; i++) {
+      const a = P[i], b = P[(i + 1) % 4];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 6) return null;
+      const nx = -dy / len, ny = dx / len;
+      const samples = [];
+      for (let t = 0.12; t <= 0.881; t += 0.035) {
+        const cx = a.x + dx * t, cy = a.y + dy * t;
+        let bs = 0, bm = 0;
+        for (let s = -reach; s <= reach; s++) {
+          const x = Math.round(cx + nx * s), y = Math.round(cy + ny * s);
+          if (x < 1 || y < 1 || x > W - 2 || y > H - 2) continue;
+          const m = mag[y * W + x];
+          if (m > bm) { bm = m; bs = s; }
+        }
+        if (bm >= 18) samples.push({ x: cx + nx * bs, y: cy + ny * bs });
+      }
+      if (samples.length < 10) return null;
+      const ln = fitLine(samples);
+      if (!ln) return null;
+      lines.push(ln);
+    }
+    const Q = [];
+    for (let i = 0; i < 4; i++) {
+      const p = lineCross(lines[(i + 3) % 4], lines[i]);
+      if (!p) return null;
+      Q.push({ x: p.x / W, y: p.y / H });
+    }
+    for (let i = 0; i < 4; i++) {
+      if (Math.hypot((Q[i].x - pts[i].x) * W, (Q[i].y - pts[i].y) * H) > reach * 2.2) return null;
+    }
+    if (!isConvex(Q)) return null;
+    const a0 = quadArea(pts), a1 = quadArea(Q);
+    if (!(a1 > a0 * 0.9 && a1 < a0 * 1.1)) return null;
+    return Q;
+  }
+
+  // 사각형 변을 따라 서는 에지 세기 + 안팎 밝기 차이로 후보 점수
+  function quadScore(q, g, mag, W, H) {
+    const P = q.map((p) => ({ x: p.x * W, y: p.y * H }));
+    let edge = 0, cnt = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = P[i], b = P[(i + 1) % 4];
+      for (let t = 0.08; t <= 0.921; t += 0.06) {
+        const x = Math.round(a.x + (b.x - a.x) * t), y = Math.round(a.y + (b.y - a.y) * t);
+        if (x < 1 || y < 1 || x > W - 2 || y > H - 2) continue;
+        edge += mag[y * W + x]; cnt++;
+      }
+    }
+    if (!cnt) return -1;
+    let inSum = 0, inCnt = 0, outSum = 0, outCnt = 0;
+    for (let y = 1; y < H - 1; y += 3) {
+      for (let x = 1; x < W - 1; x += 3) {
+        if (pointInQuad(x / W, y / H, q)) { inSum += g[y * W + x]; inCnt++; }
+        else { outSum += g[y * W + x]; outCnt++; }
+      }
+    }
+    const contrast = (inCnt && outCnt) ? Math.abs(inSum / inCnt - outSum / outCnt) : 0;
+    return edge / cnt + contrast * 0.6;
+  }
+
+  function pointInQuad(x, y, q) {
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = q[i], b = q[(i + 1) % 4];
+      const cr = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+      const s = cr > 0 ? 1 : (cr < 0 ? -1 : 0);
+      if (!s) continue;
+      if (!sign) sign = s;
+      else if (s !== sign) return false;
+    }
+    return true;
+  }
+
+  // 축소 이미지(긴 변 240~320px)에서 문서 네 꼭짓점을 찾는다
+  function detectQuad(imgData, W, H) {
+    const t0 = nowMs();
+    const data = imgData && imgData.data ? imgData.data : imgData;
+    if (!data || W < 16 || H < 16) return { ok: false, pts: insetPts(0.02) };
+    const g = boxBlur(grayOf(data, W, H), W, H, 1);
+    const lvl = otsuLevel(g);
+    const mag = sobelMag(g, W, H);
+    const total = W * H;
+    let best = null;
+
+    [true, false].forEach((bright) => {
+      const bin = new Uint8Array(total);
+      for (let i = 0; i < total; i++) bin[i] = (g[i] > lvl) === bright ? 1 : 0;
+      const region = biggestRegion(bin, W, H);
+      if (!region.id || region.count < total * 0.1) return;
+      const filled = fillRegion(region.label, W, H, region.id);
+      if (filled.count < total * AUTO_MIN_AREA) return;
+      let hull = convexHull(borderPoints(filled.mask, W, H));
+      if (hull.length < 4) return;
+      if (hull.length > 96) {          // 껍질이 너무 촘촘하면 균등 샘플링(최대면적 탐색 비용 제한)
+        const step = Math.ceil(hull.length / 96), thin = [];
+        for (let i = 0; i < hull.length; i += step) thin.push(hull[i]);
+        hull = thin;
+      }
+      const raw = maxAreaQuad(hull);
+      if (!raw) return;
+      const q = orderQuad(raw.map((p) => ({ x: p[0] / W, y: p[1] / H })));
+      if (!q) return;
+      const area = quadArea(q);
+      if (!isConvex(q) || area < AUTO_MIN_AREA || area > AUTO_MAX_AREA) return;
+      // 사각형이 영역을 덮어야 한다(너무 작으면 영역 안의 일부만 잡은 것)
+      if (area * total < filled.count * 0.82) return;
+      const sc = quadScore(q, g, mag, W, H);
+      if (sc < 0) return;
+      if (!best || sc > best.score) best = { pts: q, score: sc, area: area };
+    });
+
+    if (!best) return { ok: false, pts: insetPts(0.02), ms: Math.round(nowMs() - t0) };
+    const snapped = snapQuad(best.pts, mag, W, H);
+    const pts = snapped || best.pts;
+    return { ok: true, pts: pts, area: quadArea(pts), snapped: !!snapped, ms: Math.round(nowMs() - t0) };
+  }
+
   /* ---------------- DOM ---------------- */
   function initDom() {
     if (ready) return;
@@ -86,8 +427,15 @@
     el.btnRotL = $('#cropRotL');
     el.btnRotR = $('#cropRotR');
     el.btnReset = $('#cropReset');
+    el.btnAuto = $('#cropAutoFit');
+    el.chkAuto = $('#cropAuto');
+    el.tip = $('#cropTip');
+    el.autoState = $('#cropAutoState');
     el.modes = $('#cropModes');
     el.ctx = el.canvas.getContext('2d');
+
+    S.auto = loadAutoPref();
+    if (el.chkAuto) el.chkAuto.checked = S.auto;
 
     [
       'corner', 'corner', 'corner', 'corner',
@@ -106,6 +454,13 @@
     el.btnRotL.addEventListener('click', () => rotate(-1));
     el.btnRotR.addEventListener('click', () => rotate(1));
     el.btnReset.addEventListener('click', resetFrame);
+    if (el.btnAuto) el.btnAuto.addEventListener('click', () => runAuto(true));
+    if (el.chkAuto) el.chkAuto.addEventListener('change', () => {
+      S.auto = !!el.chkAuto.checked;
+      saveAutoPref(S.auto);
+      if (S.auto) runAuto(true);
+      else updateAutoState();
+    });
     el.modes.addEventListener('click', (e) => {
       const b = e.target.closest('[data-mode]');
       if (b && !S.busy) setMode(b.dataset.mode);
@@ -117,6 +472,63 @@
       else if (e.key === 'Enter') { e.preventDefault(); applyNow(); }
     });
     ready = true;
+  }
+
+  /* ---------------- 자동 여백 맞춤: 화면 연결 ---------------- */
+  function loadAutoPref() {
+    try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function saveAutoPref(on) {
+    try { localStorage.setItem(AUTO_KEY, on ? '1' : '0'); } catch (e) { /* 저장 실패는 무시 */ }
+  }
+  function updateAutoState(msg) {
+    if (!el.autoState) return;
+    if (msg) { el.autoState.textContent = msg; el.autoState.dataset.state = 'ok'; return; }
+    el.autoState.textContent = S.auto ? (S.autoFound ? '자동 감지됨' : '테두리 자동') : '직접 맞춤';
+    el.autoState.dataset.state = S.auto ? (S.autoFound ? 'ok' : 'idle') : 'off';
+  }
+
+  // 감지에 쓰는 축소 캔버스(회전 반영, 긴 변 300px)
+  function smallSource(maxSide) {
+    const swap = S.rot % 180 !== 0;
+    const rw = swap ? S.ih : S.iw;
+    const rh = swap ? S.iw : S.ih;
+    const s = Math.min(1, maxSide / Math.max(rw, rh));
+    const w = Math.max(1, Math.round(rw * s));
+    const h = Math.max(1, Math.round(rh * s));
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const c = cv.getContext('2d', { willReadFrequently: true });
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = 'medium';
+    drawRotated(c, w, h, S.rot);
+    return cv;
+  }
+
+  function runAuto(announce) {
+    if (!S.active || !S.img || S.busy) return;
+    let res = null;
+    try {
+      const cv = smallSource(300);
+      const id = cv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cv.width, cv.height);
+      res = detectQuad(id, cv.width, cv.height);
+    } catch (e) { res = null; }
+    if (res && res.ok) {
+      S.pts = res.pts;
+      S.autoFound = true;
+      updateAutoState('자동 감지됨');
+      if (el.tip) el.tip.textContent = '문서 테두리를 자동으로 잡았습니다 · 핸들로 미세 조정하세요';
+      if (announce) toast('문서 테두리를 자동으로 맞췄습니다.');
+    } else {
+      S.pts = insetPts(0.02);
+      S.autoFound = false;
+      updateAutoState('테두리 못 찾음');
+      if (el.tip) el.tip.textContent = '문서 테두리를 찾지 못했습니다 · 핸들로 직접 맞춰 주세요';
+      if (announce) toast('문서 테두리를 찾지 못해 전체 영역으로 두었습니다.');
+    }
+    if (S.mode !== 'original') buildShown();
+    paint();
+    placeHandles();
   }
 
   /* ---------------- 열기 / 닫기 ---------------- */
@@ -140,7 +552,9 @@
     S.att = att;
     S.rot = 0;
     S.pts = fullPts();
+    S.autoFound = false;
     updateHud();
+    updateAutoState();
     setMode(S.mode, true);
     const src = att.origFile || att.file;
     loadImage(src).then(() => {
@@ -150,6 +564,8 @@
       if (!S.iw || !S.ih) throw new Error('empty');
       S.pts = fullPts();
       layout();
+      // 자동 여백 맞춤이 켜져 있으면 문서 테두리를 찾아 네 꼭짓점을 옮긴다
+      if (S.auto) setTimeout(() => { if (S.active && S.att === att) runAuto(false); }, 30);
       el.modal.classList.remove('crop-loading');
     }).catch(() => {
       toast('이 사진은 미리보기를 만들 수 없어 그대로 첨부합니다.');
@@ -429,6 +845,8 @@
   function resetFrame() {
     if (!S.active || S.busy) return;
     S.pts = fullPts();
+    S.autoFound = false;
+    updateAutoState();
     if (S.mode !== 'original') buildShown();
     paint();
     placeHandles();
@@ -676,6 +1094,8 @@
   window.ClaimCrop = {
     edit: edit,
     isOpen: () => S.active,
-    modeLabel: (m) => MODE_LABEL[m] || ''
+    modeLabel: (m) => MODE_LABEL[m] || '',
+    // 검증용: 임의의 ImageData에서 문서 경계 감지만 따로 돌린다
+    detect: (imgData, w, h) => detectQuad(imgData, w, h)
   };
 })();
