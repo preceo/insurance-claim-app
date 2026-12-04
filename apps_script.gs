@@ -302,6 +302,22 @@ function doGet(e) {
       return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
                      count: history.length, history: history }, callback);
     }
+    if (action === 'saveClaim') {
+      // POST가 막히는 환경(사내망·구형 브라우저)을 위한 GET 저장 경로 (JSONP)
+      var lockG = LockService.getScriptLock();
+      try {
+        lockG.waitLock(20000);
+        var bodyG = {
+          action: 'saveClaim', name: p.name, rrn: p.rrn, phone: p.phone,
+          address: p.address, job: p.job, bank: p.bank, account: p.account,
+          memo: p.memo, insurers: p.insurers, treatType: p.treatType,
+          accidentDate: p.accidentDate, hospital: p.hospital, diagnosis: p.diagnosis
+        };
+        return json_(saveClaim_(bodyG), callback);
+      } finally {
+        try { lockG.releaseLock(); } catch (x) {}
+      }
+    }
     return json_({ ok: false, error: '알 수 없는 요청: ' + action }, callback);
   } catch (err) {
     return json_({ ok: false, error: String(err) }, callback);

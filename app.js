@@ -203,7 +203,16 @@
     },
     async ping() { return this.jsonp({ action: 'ping' }); },
     async customers() { return this.jsonp({ action: 'customers' }); },
-    async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); }
+    async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); },
+    // POST가 막히는 환경을 위한 GET 저장 경로
+    async saveClaimGet(b) {
+      return this.jsonp({
+        action: 'saveClaim', name: b.name, rrn: b.rrn, phone: b.phone,
+        address: b.address, job: b.job, bank: b.bank, account: b.account,
+        memo: b.memo, insurers: (b.insurers || []).join(','), treatType: b.treatType,
+        accidentDate: b.accidentDate, hospital: b.hospital, diagnosis: b.diagnosis
+      });
+    }
   };
 
   /* ---------------- 구글 시트 연동 ---------------- */
@@ -513,11 +522,12 @@
   function deriveTreatType() {
     const manual = $('#fTreatType') ? $('#fTreatType').value : '';
     if (manual) return manual;
-    const t = state.claims.treatType;
-    if (t) return t;
     const cov = Array.isArray(state.claims.claimCoverage) ? state.claims.claimCoverage : [];
-    if (cov.indexOf('수술비') >= 0) return '수술';
-    if (cov.indexOf('진단비') >= 0) return '진단';
+    // 수술 > 입원 > 통원 > 진단 순으로 대표 치료구분을 고른다
+    if (cov.indexOf('수술') >= 0 || cov.indexOf('수술비') >= 0) return '수술';
+    if (state.claims.treatType === '입원' || cov.indexOf('입원') >= 0) return '입원';
+    if (state.claims.treatType === '통원' || cov.indexOf('통원') >= 0) return '통원';
+    if (cov.indexOf('진단') >= 0 || cov.indexOf('진단비') >= 0) return '진단';
     return '';
   }
 
@@ -558,7 +568,13 @@
     };
     if (note) note.textContent = '☁️ 구글 시트에 저장하는 중…';
     try {
-      const res = await api.post(payload);
+      let res;
+      try {
+        res = await api.post(payload);
+      } catch (postErr) {
+        // POST가 막히면 JSONP(GET)로 한 번 더 시도
+        res = await api.saveClaimGet(payload);
+      }
       if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
       if (rec) { rec.sheetSaved = true; store.saveClaims(); }
       const created = res.customer && res.customer.status === 'created';
