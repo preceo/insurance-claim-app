@@ -1,9 +1,9 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.2)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.5.0)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
-   - 저장: localStorage 또는 Google Apps Script(구글시트/드라이브)
-   - v1.2: 대량 고객 2단계 검색(최근 8명 + 검색 30건), 청구이력·재청구
+   - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
+   - v1.5: 구글 시트 연동 패널, 시트 고객 불러오기, 발행 시 자동 기록
    ============================================================ */
 (function () {
   'use strict';
@@ -13,7 +13,7 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.4.1';
+  const APP_VERSION = '1.5.0';
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -27,7 +27,7 @@
     customers: [],
     selectedId: null,
     master: null,          // 잠금 해제 시에만 메모리에 보관
-    settings: { appsUrl: '', canary: '', repo: 'preceo/insurance-claim-app' },
+    settings: { appsUrl: '', sheetUrl: '', sheetAuto: true, canary: '', repo: 'preceo/insurance-claim-app' },
     claims: {},            // 그룹별 선택값
     signature: null,       // PNG dataURL (피보험자)
     signature2: null,      // PNG dataURL (보험수익자 별도 서명)
@@ -43,9 +43,13 @@
       beneficiarySame: true
     },
     consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
-    claimLog: [],          // 발행한 청구 이력(localStorage + 시트 동기화)
+    claimLog: [],          // 발행한 청구 이력(localStorage)
     hist: { open: false, customerId: null, q: '' },
-    lastClaimId: null      // 방금 발행한 청구 (드라이브 저장 시 링크 연결)
+    lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
+    sheet: {               // 구글 시트에서 불러온 데이터
+      customers: [], history: [], view: 'customers',
+      loadedAt: '', online: null
+    }
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -104,6 +108,9 @@
         const raw = localStorage.getItem(LS_SETTINGS);
         if (raw) Object.assign(state.settings, JSON.parse(raw));
       } catch (e) { /* ignore */ }
+      // v1.5 이전 설정에 웹앱 URL이 있으면 그대로 이어받는다
+      if (!state.settings.sheetUrl && state.settings.appsUrl) state.settings.sheetUrl = state.settings.appsUrl;
+      if (typeof state.settings.sheetAuto !== 'boolean') state.settings.sheetAuto = true;
     },
     saveSettings() {
       localStorage.setItem(LS_SETTINGS, JSON.stringify(state.settings));
@@ -161,9 +168,9 @@
     store.saveCustomers();
   }
 
-  /* ---------------- Apps Script 클라이언트 ---------------- */
+  /* ---------------- Apps Script (구글 시트) 클라이언트 ---------------- */
   const api = {
-    url() { return (state.settings.appsUrl || '').trim(); },
+    url() { return (state.settings.sheetUrl || '').trim(); },
     enabled() { return !!this.url(); },
     jsonp(params) {
       return new Promise((resolve, reject) => {
@@ -184,6 +191,7 @@
       });
     },
     async post(payload) {
+      // Content-Type: text/plain → CORS 프리플라이트 없이 Apps Script로 전송
       const res = await fetch(this.url(), {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -195,10 +203,391 @@
     },
     async ping() { return this.jsonp({ action: 'ping' }); },
     async customers() { return this.jsonp({ action: 'customers' }); },
-    async claims(limit, customerId) {
-      return this.jsonp({ action: 'claims', limit: limit || 200, customerId: customerId || '' });
-    }
+    async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); }
   };
+
+  /* ---------------- 구글 시트 연동 ---------------- */
+  function sheetConnected() { return !!(state.settings.sheetUrl || '').trim(); }
+  function sheetUrlOk(u) { return /^https:\/\/script\.google\.com\//.test(String(u || '')); }
+
+  function normSheetCustomer(raw) {
+    const c = raw || {};
+    return {
+      name: String(c.name || '').trim(),
+      rrn: digitsOnly(c.rrn || c.rrnText || ''),
+      phone: String(c.phone || '').trim(),
+      address: String(c.address || '').trim(),
+      job: String(c.job || '').trim(),
+      bank: String(c.bank || '').trim(),
+      account: String(c.account || '').trim(),
+      memo: String(c.memo || '').trim(),
+      updatedAt: String(c.updatedAt || '')
+    };
+  }
+
+  async function fetchSheetCustomers() {
+    if (!sheetConnected()) throw new Error('시트가 연결되지 않았습니다.');
+    const res = await api.customers();
+    if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+    state.sheet.customers = (res.customers || []).map(normSheetCustomer).filter((c) => c.name);
+    state.sheet.loadedAt = new Date().toISOString();
+    state.sheet.online = true;
+    updateSheetStatus();
+    return state.sheet.customers;
+  }
+
+  function updateSheetStatus() {
+    const on = sheetConnected();
+    const btn = $('#btnSheet');
+    if (btn) {
+      btn.classList.toggle('on', on);
+      btn.title = on ? '구글 시트 연결됨' : '구글 시트 연동';
+    }
+    const st = $('#shStatus');
+    if (st) {
+      if (!on) st.textContent = '아직 연결하지 않았습니다. 아래 순서대로 딱 한 번만 설정하면 됩니다.';
+      else if (state.sheet.online === false) st.textContent = '연결 정보는 있지만 응답이 없습니다. 연결 테스트로 확인하세요.';
+      else st.textContent = '☁️ 연결됨 · 고객 불러오기와 청구이력 자동 저장을 사용할 수 있습니다.';
+    }
+    const setSt = $('#setSheetStatus');
+    if (setSt) setSt.textContent = on
+      ? '연결됨 · 발행할 때마다 고객정보·청구이력이 자동 기록됩니다.'
+      : '연결되지 않았습니다 · 고객 불러오기와 청구이력 자동 저장';
+    const note = $('#sheetSaveNote');
+    if (note && !on) note.textContent = '☁️ 구글 시트를 연결하면 발행할 때마다 고객정보·청구이력이 자동으로 쌓입니다.';
+  }
+
+  function openSheetModal() {
+    $('#shUrl').value = state.settings.sheetUrl || '';
+    $('#shTestNote').textContent = '';
+    updateSheetStatus();
+    renderSheetPanel();
+    $('#sheetModal').classList.remove('hidden');
+  }
+  function closeSheetModal() { $('#sheetModal').classList.add('hidden'); }
+
+  async function testSheetConnection(silent) {
+    const url = ($('#shUrl').value || '').trim();
+    if (!url) { toast('웹앱 URL을 먼저 입력하세요.'); return false; }
+    if (!sheetUrlOk(url)) { toast('Apps Script 웹앱 URL 형식이 아닙니다.'); return false; }
+    const prev = state.settings.sheetUrl;
+    state.settings.sheetUrl = url;
+    const note = $('#shTestNote');
+    if (note) note.textContent = '연결 확인 중…';
+    try {
+      const res = await api.ping();
+      if (!res || !res.ok) throw new Error((res && res.error) || '응답 오류');
+      const okApp = res.app === 'claimmate-sheet';
+      store.saveSettings();
+      state.sheet.online = true;
+      if (note) note.textContent = (okApp ? '✅ 연결됨' : '⚠️ 연결은 됐지만 예전 스크립트입니다') +
+        ' · 시트: ' + (res.sheet || '?') + ' · v' + (res.version || '?');
+      updateSheetStatus();
+      if (!silent) toast(okApp ? '구글 시트에 연결했습니다.' : '연결은 됐지만 새 스크립트가 아닙니다. 새 코드로 다시 배포하세요.', 3600);
+      return true;
+    } catch (e) {
+      state.settings.sheetUrl = prev;
+      state.sheet.online = false;
+      if (note) note.textContent = '⚠️ 연결 실패 · ' + (e.message || e) +
+        ' (배포 액세스가 "모든 사용자"인지 확인하세요)';
+      updateSheetStatus();
+      if (!silent) toast('연결 실패 · URL과 배포 설정을 확인하세요.', 3200);
+      return false;
+    }
+  }
+
+  async function saveSheetUrl() {
+    const url = ($('#shUrl').value || '').trim();
+    if (!url) { toast('웹앱 URL을 입력하세요.'); return; }
+    if (!sheetUrlOk(url)) { toast('Apps Script 웹앱 URL 형식이 아닙니다.'); return; }
+    const ok = await testSheetConnection(true);
+    if (!ok) return;
+    store.saveSettings();
+    toast('저장했습니다. 시트에서 고객을 불러옵니다…');
+    try { await fetchSheetCustomers(); renderSheetPanel(); toast('고객 ' + state.sheet.customers.length + '명을 확인했습니다.'); }
+    catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
+  }
+
+  function disconnectSheet() {
+    if (!sheetConnected()) { toast('이미 연결되어 있지 않습니다.'); return; }
+    if (!confirm('구글 시트 연결을 해제할까요?\n시트에 저장된 데이터는 그대로 남습니다.')) return;
+    state.settings.sheetUrl = '';
+    store.saveSettings();
+    state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null };
+    $('#shUrl').value = '';
+    $('#shTestNote').textContent = '';
+    updateSheetStatus();
+    renderSheetPanel();
+    toast('연결을 해제했습니다.');
+  }
+
+  async function loadSheetIntoModal(kind) {
+    if (!sheetConnected()) {
+      toast('먼저 웹앱 URL을 저장하세요.');
+      const g = $('#sheetGuide');
+      if (g) g.open = true;
+      return;
+    }
+    const box = $('#shList');
+    box.innerHTML = '<div class="empty-state">불러오는 중…</div>';
+    $('#shCount').textContent = '';
+    try {
+      if (kind === 'history') {
+        const res = await api.history(30);
+        if (!res || !res.ok) throw new Error((res && res.error) || '응답 오류');
+        state.sheet.history = res.history || [];
+        state.sheet.view = 'history';
+      } else {
+        await fetchSheetCustomers();
+        state.sheet.view = 'customers';
+      }
+      renderSheetPanel();
+    } catch (e) {
+      box.innerHTML = '<div class="empty-state">불러오지 못했습니다.<br>' + esc(e.message || '') + '</div>';
+    }
+  }
+
+  function renderSheetPanel() {
+    const box = $('#shList');
+    const count = $('#shCount');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!sheetConnected()) {
+      if (count) count.textContent = '';
+      box.innerHTML = '<div class="empty-state">연결하면 이곳에서 고객 목록과 최근 청구이력을 볼 수 있습니다.</div>';
+      return;
+    }
+    if (state.sheet.view === 'history') {
+      const list = state.sheet.history || [];
+      if (count) count.textContent = '최근 청구이력 ' + list.length + '건';
+      if (!list.length) { box.innerHTML = '<div class="empty-state">아직 청구이력이 없습니다.</div>'; return; }
+      list.forEach((h) => {
+        const item = document.createElement('div');
+        item.className = 'hist-item';
+        item.innerHTML =
+          '<div class="hist-top"><strong>' + esc(h.date || '—') + '</strong>' +
+            '<span class="hist-ins">' + esc(h.insurer || '보험사 미상') + '</span>' +
+            (h.treatType ? '<span class="hist-badge">' + esc(h.treatType) + '</span>' : '') + '</div>' +
+          '<div class="hist-diag">' + esc(h.name || '고객 미상') + (h.diagnosis ? ' · ' + esc(h.diagnosis) : '') + '</div>' +
+          '<div class="hist-meta">사고일 ' + esc(h.accidentDate || '—') +
+            (h.hospital ? ' · ' + esc(h.hospital) : '') +
+            (h.savedAt ? ' · ' + esc(h.savedAt) : '') + '</div>';
+        box.appendChild(item);
+      });
+      return;
+    }
+    const list = state.sheet.customers || [];
+    if (count) count.textContent = '고객정보 ' + list.length + '명 · 이름을 누르면 2단계 고객으로 불러옵니다.';
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state">시트 고객정보 탭이 비어 있습니다.<br>청구서를 발행하면 자동으로 채워집니다.</div>';
+      return;
+    }
+    list.slice(0, 60).forEach((sc) => {
+      const item = document.createElement('button');
+      item.className = 'imp-item';
+      item.innerHTML =
+        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) + '</div>' +
+        '<div class="imp-meta">' + esc([sc.phone, sc.bank, sc.address].filter(Boolean).join(' · ') || '—') + '</div></div>' +
+        '<span class="imp-go">불러오기 ›</span>';
+      item.addEventListener('click', () => { closeSheetModal(); chooseSheetCustomer(sc); });
+      box.appendChild(item);
+    });
+  }
+
+  /* ---------------- 시트 고객 불러오기 ---------------- */
+  let impMode = 'select';
+  function openImportModal(mode) {
+    impMode = mode === 'fill' ? 'fill' : 'select';
+    $('#impSub').textContent = impMode === 'fill'
+      ? '고객을 누르면 아래 입력칸에 이름·주민번호·전화번호·주소·직업·계좌가 채워집니다.'
+      : '이름 · 전화번호로 검색하고, 고객을 누르면 2단계 고객으로 불러옵니다.';
+    $('#impSearch').value = '';
+    $('#importModal').classList.remove('hidden');
+    renderImportList();
+    if (sheetConnected()) {
+      fetchSheetCustomers().then(renderImportList).catch(() => renderImportList());
+    }
+  }
+  function closeImportModal() { $('#importModal').classList.add('hidden'); }
+
+  function renderImportList() {
+    const box = $('#impList');
+    if (!box) return;
+    const q = ($('#impSearch').value || '').trim().toLowerCase();
+    const qd = digitsOnly(q);
+    box.innerHTML = '';
+    if (!sheetConnected()) {
+      $('#impCount').textContent = '';
+      box.innerHTML = '<div class="empty-state">구글 시트가 연결되지 않았습니다.<br>☁️ 연동 설정에서 웹앱 URL을 먼저 저장하세요.</div>';
+      return;
+    }
+    let list = state.sheet.customers || [];
+    if (q) {
+      list = list.filter((c) => {
+        if (String(c.name).toLowerCase().indexOf(q) >= 0) return true;
+        if (qd && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
+        return false;
+      });
+    }
+    $('#impCount').textContent = state.sheet.loadedAt
+      ? (q ? '검색 결과 ' + list.length + '건' : '시트 고객 ' + list.length + '명')
+      : '시트에서 고객 목록을 불러오는 중…';
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state">' +
+        (q ? '검색 결과가 없습니다.<br>성함 또는 전화번호로 다시 검색하세요.'
+           : (state.sheet.loadedAt ? '시트 고객정보 탭이 비어 있습니다.<br>청구서를 발행하면 자동으로 채워집니다.'
+                                   : '불러오는 중…')) + '</div>';
+      return;
+    }
+    list.slice(0, 60).forEach((sc) => {
+      const item = document.createElement('button');
+      item.className = 'imp-item';
+      item.innerHTML =
+        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) + '</div>' +
+        '<div class="imp-meta">' + esc([sc.phone, sc.job, sc.address].filter(Boolean).join(' · ') || '—') + '</div></div>' +
+        '<span class="imp-go">' + (impMode === 'fill' ? '채우기 ›' : '불러오기 ›') + '</span>';
+      item.addEventListener('click', () => chooseSheetCustomer(sc));
+      box.appendChild(item);
+    });
+  }
+
+  function chooseSheetCustomer(sc) {
+    if (impMode === 'fill') {
+      fillCustomerForm(sc);
+      closeImportModal();
+      toast(sc.name + ' 고객 정보를 입력칸에 채웠습니다. 저장을 누르세요.', 3000);
+      return;
+    }
+    ensureUnlocked(() => {
+      const local = upsertLocalFromSheet(sc);
+      state.selectedId = local.id;
+      store.saveCustomers();
+      renderCustomers();
+      renderCustomerLine();
+      prefillFromCustomer(local, true);
+      updateNextState();
+      closeImportModal();
+      toast(local.name + ' 고객을 불러왔습니다. 청구 내용을 입력하세요.', 2800);
+      go(3);
+    });
+  }
+
+  function upsertLocalFromSheet(sc) {
+    const rrn = digitsOnly(sc.rrn);
+    const phone = digitsOnly(sc.phone);
+    const found = state.customers.find((c) => {
+      if (c.name !== sc.name) return false;
+      const cr = digitsOnly(rrnOf(c));
+      if (rrn && cr) return cr === rrn;
+      return !!(phone && digitsOnly(c.phone) === phone);
+    });
+    const payload = {
+      name: sc.name, phone: sc.phone, address: sc.address,
+      email: '', company: '', dept: '', job: sc.job,
+      bank: sc.bank, holder: sc.name, account: sc.account,
+      fromSheet: true, updatedAt: new Date().toISOString()
+    };
+    if (rrn) payload.rrnEnc = crypt.enc(rrn, state.master);
+    if (found) {
+      Object.assign(found, payload);
+      return found;
+    }
+    const created = Object.assign({ id: store.nextId() }, payload);
+    state.customers.unshift(created);
+    return created;
+  }
+
+  function fillCustomerForm(sc) {
+    $('#cName').value = sc.name || '';
+    $('#cRrn').value = sc.rrn ? prettyRrn(sc.rrn) : '';
+    $('#cPhone').value = sc.phone || '';
+    $('#cAddress').value = sc.address || '';
+    $('#cJob').value = sc.job || '';
+    $('#cBank').value = sc.bank || '';
+    $('#cHolder').value = sc.name || '';
+    $('#cAccount').value = sc.account || '';
+    $('#custError').textContent = '';
+  }
+
+  /* ---------------- 발행 시 시트 자동 저장 ---------------- */
+  function deriveTreatType() {
+    const manual = $('#fTreatType') ? $('#fTreatType').value : '';
+    if (manual) return manual;
+    const t = state.claims.treatType;
+    if (t) return t;
+    const cov = Array.isArray(state.claims.claimCoverage) ? state.claims.claimCoverage : [];
+    if (cov.indexOf('수술비') >= 0) return '수술';
+    if (cov.indexOf('진단비') >= 0) return '진단';
+    return '';
+  }
+
+  function renderSheetSaveBox() {
+    const chk = $('#chkSheetAuto');
+    if (chk) chk.checked = state.settings.sheetAuto !== false;
+    const note = $('#sheetSaveNote');
+    if (!note) return;
+    if (!sheetConnected()) {
+      note.textContent = '☁️ 구글 시트를 연결하면 발행할 때마다 고객정보·청구이력이 자동으로 쌓입니다.';
+      return;
+    }
+    note.textContent = '시트에 기록될 치료구분: ' + (deriveTreatType() || '미지정') +
+      (state.settings.sheetAuto === false ? ' · 자동 저장 꺼짐 (아래 버튼으로 직접 저장)' : ' · 발행하면 자동으로 저장됩니다.');
+  }
+
+  async function saveClaimToSheet(out, rec) {
+    if (!sheetConnected()) return null;
+    const cust = currentCustomer();
+    if (!cust) return null;
+    const tpl = state.template || {};
+    const note = $('#sheetSaveNote');
+    const payload = {
+      action: 'saveClaim',
+      name: cust.name,
+      rrn: digitsOnly(rrnOf(cust)),
+      phone: cust.phone || '',
+      address: cust.address || '',
+      job: cust.job || cust.dept || '',
+      bank: ($('#fBank').value || '').trim() || cust.bank || '',
+      account: ($('#fAccount').value || '').trim() || cust.account || '',
+      memo: ($('#fSheetMemo') ? $('#fSheetMemo').value : '').trim(),
+      insurers: [tpl.insurer].filter(Boolean),
+      treatType: deriveTreatType(),
+      accidentDate: $('#fAccidentDate').value || '',
+      hospital: ($('#fHospital').value || '').trim(),
+      diagnosis: ($('#fDiagnosis').value || '').trim()
+    };
+    if (note) note.textContent = '☁️ 구글 시트에 저장하는 중…';
+    try {
+      const res = await api.post(payload);
+      if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
+      if (rec) { rec.sheetSaved = true; store.saveClaims(); }
+      const created = res.customer && res.customer.status === 'created';
+      if (note) note.textContent = '✅ 시트에 기록했습니다 · ' + (created ? '고객정보 새로 추가' : '고객정보 갱신') + ' · 청구이력 1건 추가';
+      toast('구글 시트에 기록했습니다.', 2400);
+      return res;
+    } catch (e) {
+      if (note) note.textContent = '⚠️ 시트 저장 실패 · ' + (e.message || e) + ' (인터넷·배포 설정을 확인하세요)';
+      toast('시트 저장에 실패했습니다. 이 기기에는 저장되어 있습니다.', 3200);
+      return null;
+    }
+  }
+
+  async function saveCurrentClaim() {
+    if (!sheetConnected()) { toast('☁️ 구글 시트를 먼저 연결하세요.'); openSheetModal(); return; }
+    if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
+    const rec = state.claimLog.find((c) => c.id === state.lastClaimId) || null;
+    if (rec && rec.sheetSaved) { toast('이 청구는 이미 시트에 기록되어 있습니다.', 2600); return; }
+    await saveClaimToSheet(state.result, rec);
+  }
+
+  async function checkSheetOnLoad() {
+    if (!sheetConnected()) return;
+    try {
+      const res = await api.ping();
+      state.sheet.online = !!(res && res.ok);
+    } catch (e) { state.sheet.online = false; }
+    updateSheetStatus();
+  }
 
   /* ---------------- 잠금 ---------------- */
   function isUnlocked() { return !!state.master; }
@@ -425,11 +814,11 @@
     }
   }
 
-  function prefillFromCustomer(c) {
+  function prefillFromCustomer(c, force) {
     if (!c) return;
-    if (!$('#fBank').value) $('#fBank').value = c.bank || '';
-    if (!$('#fHolder').value) $('#fHolder').value = c.holder || c.name || '';
-    if (!$('#fAccount').value) $('#fAccount').value = c.account || '';
+    if (force || !$('#fBank').value) $('#fBank').value = c.bank || '';
+    if (force || !$('#fHolder').value) $('#fHolder').value = c.holder || c.name || '';
+    if (force || !$('#fAccount').value) $('#fAccount').value = c.account || '';
     // 1페이지 선택 기재 항목: 값만 미리 넣어 두고, 체크한 항목만 PDF에 찍는다
     const map = { fCompany: c.company, fDept: c.dept, fJob: c.job, fAddress: c.address };
     Object.keys(map).forEach((id) => {
@@ -533,11 +922,6 @@
     state.lastClaimId = rec.id;
     state.claimLog.unshift(rec);
     store.saveClaims();
-    if (api.enabled()) {
-      api.post({ action: 'logClaim', claim: rec }).then((res) => {
-        if (res && res.ok) { rec.synced = true; store.saveClaims(); }
-      }).catch(() => { /* 오프라인 저장 유지 */ });
-    }
     if (state.hist.open) renderHistory();
     return rec;
   }
@@ -550,29 +934,10 @@
     if (inp) inp.value = '';
     $('#historyModal').classList.remove('hidden');
     renderHistory();
-    if (api.enabled()) syncClaims();
   }
   function closeHistory() {
     state.hist.open = false;
     $('#historyModal').classList.add('hidden');
-  }
-
-  async function syncClaims() {
-    try {
-      const res = await api.claims(200);
-      if (!res || !res.ok || !Array.isArray(res.claims)) return;
-      res.claims.forEach((r) => {
-        if (r.coverage && !Array.isArray(r.coverage)) r.coverage = String(r.coverage).split(/\s*,\s*/);
-        const id = String(r.id || ('sheet-' + (r.fileName || 'row') + '-' + String(r.at || '') + '-' + (r.customerName || '')));
-        const i = state.claimLog.findIndex((x) => x.id === id);
-        if (i >= 0) state.claimLog[i] = mergeClaim(state.claimLog[i], Object.assign({ id }, r));
-        else state.claimLog.push(Object.assign({ id, source: 'sheet' }, r));
-      });
-      store.saveClaims();
-      renderHistory();
-      const note = $('#histNote');
-      if (note) note.textContent = '구글 시트 청구내역과 동기화됨 · 최근 ' + res.claims.length + '건 확인';
-    } catch (e) { /* 미설정·오프라인 */ }
   }
 
   function renderHistory() {
@@ -783,10 +1148,6 @@
     if (idx >= 0) state.customers[idx] = Object.assign({}, state.customers[idx], payload);
     else state.customers.unshift(payload);
 
-    if (api.enabled() && isUnlocked()) {
-      try { await api.post({ action: 'saveCustomer', customer: payload }); }
-      catch (e) { toast('서버 저장 실패 · 이 기기에 저장했습니다.'); }
-    }
     store.saveCustomers();
     $('#customerModal').classList.add('hidden');
     renderCustomers();
@@ -798,9 +1159,6 @@
     if (!confirm('이 고객을 삭제할까요? 되돌릴 수 없습니다.')) return;
     state.customers = state.customers.filter((c) => c.id !== editing.id);
     if (state.selectedId === editing.id) state.selectedId = null;
-    if (api.enabled() && isUnlocked()) {
-      try { await api.post({ action: 'deleteCustomer', id: editing.id }); } catch (e) { /* local only */ }
-    }
     store.saveCustomers();
     $('#customerModal').classList.add('hidden');
     renderCustomers();
@@ -1493,7 +1851,9 @@
       $('#driveStatus').textContent = '';
       state.result = out;
       renderFaxBox();
-      recordClaim(out);
+      const rec = recordClaim(out);
+      const autoSave = $('#chkSheetAuto') ? $('#chkSheetAuto').checked : (state.settings.sheetAuto !== false);
+      if (sheetConnected() && autoSave) saveClaimToSheet(out, rec);
       toast('청구서 PDF를 만들었습니다. 청구이력에 자동 저장했습니다.', 2600);
       $('#resultBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (e) {
@@ -1502,74 +1862,6 @@
     } finally {
       btn.disabled = false;
       btn.textContent = old;
-    }
-  }
-
-  async function saveToDrive() {
-    if (!state.pdfBlob) { toast('먼저 청구서를 만드세요.'); return; }
-    if (!api.enabled()) {
-      toast('설정에서 Apps Script URL을 먼저 입력하세요.');
-      return;
-    }
-    const btn = $('#btnDrive');
-    btn.disabled = true;
-    $('#driveStatus').textContent = '드라이브에 저장하는 중…';
-    try {
-      const buf = new Uint8Array(await state.pdfBlob.arrayBuffer());
-      let bin = '';
-      const chunk = 0x8000;
-      for (let i = 0; i < buf.length; i += chunk) {
-        bin += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
-      }
-      const b64 = btoa(bin);
-      const cust = currentCustomer();
-      const rec = state.claimLog.find((c) => c.id === state.lastClaimId) || null;
-      const res = await api.post({
-        action: 'saveClaim',
-        claimId: rec ? rec.id : '',
-        fileName: state.pdfName,
-        pdfBase64: b64,
-        insurer: state.template.insurer,
-        customerName: cust ? cust.name : '',
-        customerId: cust ? cust.id : '',
-        rrnEnc: cust ? cust.rrnEnc : '',
-        claim: rec
-          ? Object.assign({}, rec, { fileName: state.pdfName, pageCount: state.result ? state.result.pages : 0 })
-          : {
-              accidentDate: $('#fAccidentDate').value,
-              accidentTime: $('#fAccidentTime').value,
-              coverage: state.claims.claimCoverage || [],
-              diagnosis: $('#fDiagnosis').value,
-              hospital: $('#fHospital').value,
-              place: $('#fPlace').value,
-              detail: $('#fDetail').value,
-              bank: $('#fBank').value,
-              holder: $('#fHolder').value,
-              account: $('#fAccount').value
-            },
-        pageCount: state.result ? state.result.pages : 0
-      });
-      if (res && res.ok) {
-        if (rec) {
-          rec.url = res.url || '';
-          rec.status = '드라이브 저장';
-          rec.fileName = state.pdfName;
-          rec.source = 'sheet';
-          rec.fileUrlSync = true;
-          store.saveClaims();
-          if (state.hist.open) renderHistory();
-        }
-        $('#driveStatus').textContent = '✅ 드라이브 저장 완료 · ' + (res.folder || '보험금청구_PDF');
-        toast('드라이브에 저장했습니다.');
-        if (res.url) $('#driveStatus').innerHTML += ' · <a href="' + res.url + '" target="_blank" rel="noopener">열기</a>';
-      } else {
-        throw new Error((res && res.error) || '저장 실패');
-      }
-    } catch (e) {
-      console.error(e);
-      $('#driveStatus').textContent = '⚠️ ' + (e.message || '드라이브 저장에 실패했습니다.');
-    } finally {
-      btn.disabled = false;
     }
   }
 
@@ -1684,6 +1976,7 @@
     ];
     $('#summaryBox').innerHTML = rows.map((r) =>
       '<div class="summary-row"><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join('');
+    renderSheetSaveBox();
   }
 
   /* ---------------- 1페이지 기재 옵션 / 동의서 ---------------- */
@@ -1823,21 +2116,15 @@
 
   /* ---------------- 설정 ---------------- */
   async function openSettings() {
-    $('#sAppsUrl').value = state.settings.appsUrl || '';
     $('#sMaster').value = '';
     $('#settingsRepo').textContent = 'github.com/preceo/insurance-claim-app';
+    $('#setSheetStatus').textContent = sheetConnected()
+      ? '연결됨 · 발행할 때마다 고객정보·청구이력이 자동 기록됩니다.'
+      : '연결되지 않았습니다 · 고객 불러오기와 청구이력 자동 저장';
     $('#settingsModal').classList.remove('hidden');
   }
   async function saveSettings() {
-    const url = $('#sAppsUrl').value.trim();
     const newPass = $('#sMaster').value;
-    if (url && !/^https:\/\/script\.google\.com\//.test(url)) {
-      toast('Apps Script 웹앱 URL 형식이 아닙니다.');
-      return;
-    }
-    state.settings.appsUrl = url;
-    store.saveSettings();
-
     if (newPass) {
       if (!isUnlocked()) {
         if (!verifyMaster(newPass)) { toast('기존 비밀번호가 아닙니다. 먼저 잠금을 해제하세요.'); return; }
@@ -1856,24 +2143,6 @@
       }
     }
     $('#settingsModal').classList.add('hidden');
-    await syncFromServer();
-  }
-
-  async function syncFromServer() {
-    if (!api.enabled()) return;
-    try {
-      const res = await api.customers();
-      if (res && res.ok && Array.isArray(res.customers)) {
-        state.customers = res.customers.map((c) => Object.assign({}, c, { updatedAt: c.updatedAt || '' }));
-        store.saveCustomers();
-        renderCustomers();
-        $('#custSub').textContent = '구글 시트와 연결됨 · ' + state.customers.length + '명';
-        toast('구글 시트에서 고객 ' + state.customers.length + '명을 불러왔습니다.');
-      }
-    } catch (e) {
-      console.warn('server sync failed', e);
-      toast('구글 시트 연결 실패 · 이 기기 데이터로 동작합니다.');
-    }
   }
 
   function exportCustomers() {
@@ -1896,6 +2165,7 @@
     store.loadClaims();
     seedSamples();
     setLockIcon();
+    updateSheetStatus();
     $('#fWriteDate').value = todayISO();
     $('#fAccidentDate').value = todayISO();
 
@@ -1958,6 +2228,38 @@
     $('#setCancel').addEventListener('click', () => $('#settingsModal').classList.add('hidden'));
     $('#setSave').addEventListener('click', saveSettings);
     $('#setExport').addEventListener('click', exportCustomers);
+    $('#setOpenSheet').addEventListener('click', () => {
+      $('#settingsModal').classList.add('hidden');
+      openSheetModal();
+    });
+
+    // 구글 시트 연동
+    $('#btnSheet').addEventListener('click', openSheetModal);
+    $('#shClose').addEventListener('click', closeSheetModal);
+    $('#shSave').addEventListener('click', saveSheetUrl);
+    $('#shTest').addEventListener('click', () => testSheetConnection(false));
+    $('#shDisconnect').addEventListener('click', disconnectSheet);
+    $('#shLoadCustomers').addEventListener('click', () => loadSheetIntoModal('customers'));
+    $('#shLoadHistory').addEventListener('click', () => loadSheetIntoModal('history'));
+    $('#btnSheetCustomers').addEventListener('click', () => openImportModal('select'));
+    $('#custSheet').addEventListener('click', () => openImportModal('fill'));
+    $('#impClose').addEventListener('click', closeImportModal);
+    $('#impSearch').addEventListener('input', renderImportList);
+    $('#impReload').addEventListener('click', () => {
+      if (!sheetConnected()) { toast('먼저 ☁️ 연동 설정에서 URL을 저장하세요.'); return; }
+      fetchSheetCustomers().then(() => { renderImportList(); toast('시트에서 고객을 다시 불러왔습니다.'); })
+        .catch((e) => toast('불러오지 못했습니다: ' + (e.message || e), 3000));
+    });
+    $('#impOpenSheet').addEventListener('click', () => { closeImportModal(); openSheetModal(); });
+
+    // 발행 시 시트 자동 저장 설정
+    $('#chkSheetAuto').addEventListener('change', (e) => {
+      state.settings.sheetAuto = e.target.checked;
+      store.saveSettings();
+      renderSheetSaveBox();
+    });
+    $('#fTreatType').addEventListener('change', renderSheetSaveBox);
+    $('#fSheetMemo').addEventListener('input', () => { if (state.step === 6) renderSheetSaveBox(); });
 
     $('#btnSignClear').addEventListener('click', () => pad.clear());
     $('#btnSignType').addEventListener('click', () => pad.typeName());
@@ -2001,7 +2303,7 @@
     });
 
     $('#btnGenerate').addEventListener('click', generate);
-    $('#btnDrive').addEventListener('click', saveToDrive);
+    $('#btnDrive').addEventListener('click', saveCurrentClaim);
     $('#btnShare').addEventListener('click', sharePdf);
     $('#btnFaxCopy').addEventListener('click', copyFax);
     $('#btnPreview').addEventListener('click', () => {
@@ -2017,7 +2319,7 @@
       if (el) el.addEventListener('change', () => { if (state.step === 6) renderSummary(); });
     });
 
-    if (api.enabled()) syncFromServer();
+    if (api.enabled()) checkSheetOnLoad();
   }
 
   document.addEventListener('DOMContentLoaded', init);

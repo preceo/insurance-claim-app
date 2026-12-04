@@ -402,3 +402,42 @@ html, body {
 .fax-colon { color: #8a97a6; font-size: 14px; }
 .fax-number { font-size: 21px; font-weight: 800; letter-spacing: .6px; color: #12233a; margin-right: 8px; }
 .fax-line .btn { margin-left: auto; }
+
+/* ===== v1.5.0 · 구글 시트 연동 ===== */
+.head-btns { display: flex; gap: 6px; flex: 0 0 auto; }
+.head-btns .btn { white-space: nowrap; }
+
+.sheet-save-box {
+  margin: 4px 0 14px; padding: 4px 14px 8px;
+  border: 1.5px solid #d7e6e2; border-radius: 14px; background: #f7fbfa;
+}
+.sheet-save-box .switch-row { border: 0; padding: 8px 0 4px; margin: 0; background: none; }
+.sheet-save-box .field { margin-bottom: 6px; }
+.sheet-save-box .field > span { font-size: 11.5px; }
+.sheet-save-box select { -webkit-appearance: none; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #6b7a8c 50%), linear-gradient(135deg, #6b7a8c 50%, transparent 50%);
+  background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.sheet-save-box .mini-note { margin: 2px 0 4px; }
+
+.sheet-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+.sheet-links .btn { flex: 1 1 auto; }
+.settings-sheet {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  margin: 0 0 16px; padding: 12px 14px; border: 1.5px solid #d7e6e2;
+  border-radius: 13px; background: #f7fbfa;
+}
+.settings-sheet strong { font-size: 13.5px; color: var(--navy); }
+.settings-sheet .mini-note { margin: 3px 0 0; }
+.sheet-pick-btn { margin: -4px 0 12px; }
+
+.imp-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 12px 13px; border: 1.5px solid var(--line); border-radius: 13px;
+  background: #fff; cursor: pointer;
+}
+.imp-item:active { transform: scale(.995); }
+.imp-body { flex: 1; min-width: 0; }
+.imp-name { font-size: 15px; font-weight: 800; color: var(--ink); }
+.imp-meta { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.imp-go { font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }

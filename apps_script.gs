@@ -1,106 +1,51 @@
 /*************************************************************
- * 클레임메이트 · 보험금 청구 웹앱 백엔드 (Google Apps Script) v1.2.0
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.5.0)  — 저장소 공용판
+ * 시트: 「클레임메이트 고객·청구 관리」
+ *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
- *  · 고객DB / 청구내역 / 설정 시트 자동 생성
- *  · 주민번호는 앱에서 AES-256(CryptoJS)로 암호화된 문자열을
- *    "그대로" 저장합니다. 서버는 복호화하지 않습니다.
- *  · 완성된 청구서 PDF(Base64)를 드라이브 '보험금청구_PDF'
- *    폴더에 저장하고 청구내역 시트에 기록합니다.
- *  · v1.2: 청구 이력(logClaim) 기록·갱신, 청구내역 시트 열 자동 확장
+ *  · GET  ?action=ping       → 연결 확인
+ *  · GET  ?action=customers  → 고객정보 목록
+ *  · GET  ?action=history    → 청구이력 최근 목록 (limit)
+ *  · POST {action:'saveClaim'} → 고객정보 추가/갱신 + 청구이력 1행 추가
  *
- *  배포 방법
- *   1) sheet.new 로 새 스프레드시트를 만들고 [확장 프로그램]
- *      → [Apps Script] 에 이 파일 전체를 붙여넣습니다.
- *   2) [배포] → [새 배포] → 유형 '웹 앱'
- *      - 설명: claim-app
+ *  설치 (팀원 공통 · 약 2분)
+ *   1) 구글 드라이브에서 새 스프레드시트를 만들고 이름을
+ *      '클레임메이트 고객·청구 관리'로 저장합니다.
+ *   2) 시트 메뉴 [확장 프로그램] → [Apps Script] 를 엽니다.
+ *   3) 이 파일 전체를 붙여넣고 저장합니다.
+ *      * SHEET_ID 는 비워 두면 '이 시트'(스프레드시트에 붙은 스크립트)를 씁니다.
+ *      * 독립 스크립트(script.google.com)에서 쓰려면 SHEET_ID 에 시트 ID를 넣습니다.
+ *   4) [배포] → [새 배포] → 유형 '웹 앱'
  *      - 다음 사용자로 실행: "나"
  *      - 액세스 권한: "모든 사용자"
- *   3) 배포 후 나오는 웹앱 URL(.../exec)을 앱 설정에 붙여넣습니다.
- *   * 이미 배포한 팀은 이 파일을 다시 붙여넣고
- *     [배포 관리] → 연필 → 버전 '새 버전' → 배포 해야 반영됩니다.
+ *   5) 나온 웹앱 URL(.../exec)을 앱 상단 ☁️ '구글 시트 연동'에 붙여넣고 저장 → 연결 테스트
+ *   * 코드를 고치면 [배포 관리] → 연필 → 버전 '새 버전' → 배포
+ *   * 이 URL을 아는 사람은 시트에 쓸 수 있으니 남에게 공유하지 마세요.
  *************************************************************/
 
-var SHEET_CUSTOMERS = '고객DB';
-var SHEET_CLAIMS = '청구내역';
-var SHEET_SETTINGS = '설정';
-var PDF_FOLDER = '보험금청구_PDF';
-var VERSION = '1.2.0';
+var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
+var T_CUSTOMERS = '고객정보';
+var T_HISTORY = '청구이력';
+var VERSION = '1.5.0';
 
 var HEADERS = {
-  고객DB: ['id', '이름', '연락처', '주민번호(암호화)', '주소', '이메일',
-          '직장', '부서', '직무', '은행', '계좌번호', '예금주', '갱신일시'],
-  설정: ['키', '값']
+  '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일'],
+  '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각']
+};
+// 글자로 보관해야 하는 열 (앞자리 0 보존)
+var TEXT_COLS = {
+  '고객정보': [2, 3, 7],   // 주민등록번호, 전화번호, 계좌번호
+  '청구이력': [3]          // 주민등록번호
 };
 
-/* 청구내역 열 — 앞 13개는 v1.1 이하와 같은 순서(기존 시트 호환),
-   뒤에 v1.2 열이 추가됩니다. 기존 시트는 ensureClaims_()가 빈 열을 덧붙입니다. */
-var CLAIM_HEADERS = [
-  '청구일시', '보험사', '고객명', '고객ID', '사고일', '진단명', '병원',
-  '청구담보', '주민번호(암호화)', '파일명', '페이지수', '파일URL', '상태',
-  '청구ID', '보험사ID', '청구유형', '사고유형', '치료형태', '사고경위', '사고장소',
-  '은행', '예금주', '계좌번호', '계좌방식', '보상안내', '선택기재',
-  '수익자동일', '수익자명', '갱신일시'
-];
-
-var RECIPIENT_LABEL = { contractor: '보험계약자', insured: '피보험자', other: '기타' };
-var INCLUDE_LABEL = { company: '회사명', dept: '부서명', job: '하시는 일', address: '주소' };
-
-/* ---------------- 시트 준비 ---------------- */
-function getSheet_(name) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName(name);
-  if (!sh) {
-    sh = ss.insertSheet(name);
-    sh.appendRow(HEADERS[name]);
-    sh.setFrozenRows(1);
-    sh.getRange(1, 1, 1, HEADERS[name].length)
-      .setFontWeight('bold').setBackground('#0f2540').setFontColor('#ffffff');
-    sh.autoResizeColumns(1, HEADERS[name].length);
-  }
-  return sh;
+/* ---------------- 공통 ---------------- */
+function ss_() {
+  var ss = SHEET_ID ? SpreadsheetApp.openById(SHEET_ID) : null;
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('시트를 찾을 수 없습니다. SHEET_ID를 확인하세요.');
+  return ss;
 }
 
-function getClaimSheet_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName(SHEET_CLAIMS);
-  if (!sh) {
-    sh = ss.insertSheet(SHEET_CLAIMS);
-    sh.appendRow(CLAIM_HEADERS);
-    sh.setFrozenRows(1);
-    sh.getRange(1, 1, 1, CLAIM_HEADERS.length)
-      .setFontWeight('bold').setBackground('#0f2540').setFontColor('#ffffff');
-    sh.autoResizeColumns(1, CLAIM_HEADERS.length);
-    return sh;
-  }
-  // 기존 시트: 빠진 열을 뒤에 덧붙인다 (기존 행은 그대로)
-  var lastCol = Math.max(sh.getLastColumn(), 1);
-  var header = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return String(v); });
-  var missing = CLAIM_HEADERS.filter(function (h) { return header.indexOf(h) < 0; });
-  if (missing.length) {
-    sh.getRange(1, header.length + 1, 1, missing.length).setValues([missing])
-      .setFontWeight('bold').setBackground('#0f2540').setFontColor('#ffffff');
-  }
-  return sh;
-}
-
-function ensure_() {
-  getSheet_(SHEET_CUSTOMERS);
-  getClaimSheet_();
-  getSheet_(SHEET_SETTINGS);
-}
-
-function getPdfFolder_() {
-  var it = DriveApp.getFoldersByName(PDF_FOLDER);
-  if (it.hasNext()) return it.next();
-  return DriveApp.createFolder(PDF_FOLDER);
-}
-
-function headerRow_(sh) {
-  var lastCol = Math.max(sh.getLastColumn(), 1);
-  return sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return String(v); });
-}
-
-/* ---------------- 응답 ---------------- */
 function json_(obj, callback) {
   var body = JSON.stringify(obj);
   if (callback) {
@@ -108,58 +53,279 @@ function json_(obj, callback) {
       .setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
   return ContentService.createTextOutput(body)
-    .setMimeType(ContentService.MimeType.JSON);
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
-/* ---------------- GET ---------------- */
+function getSheet_(name) {
+  var ss = ss_();
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.appendRow(HEADERS[name]);
+    styleHeader_(sh, HEADERS[name].length);
+    applyTextCols_(sh, name);
+    return sh;
+  }
+  // 헤더가 비어 있으면 채운다 (기존 데이터는 건드리지 않음)
+  var first = sh.getRange(1, 1, 1, HEADERS[name].length).getValues()[0];
+  var empty = first.every(function (v) { return String(v).trim() === ''; });
+  if (empty) {
+    sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]);
+    styleHeader_(sh, HEADERS[name].length);
+  }
+  applyTextCols_(sh, name);   // 주민번호·전화·계좌 열은 항상 '텍스트' 서식
+  return sh;
+}
+
+function styleHeader_(sh, cols) {
+  sh.setFrozenRows(1);
+  sh.getRange(1, 1, 1, cols)
+    .setFontWeight('bold').setBackground('#0f2540').setFontColor('#ffffff')
+    .setVerticalAlignment('middle');
+}
+
+function applyTextCols_(sh, name) {
+  (TEXT_COLS[name] || []).forEach(function (col) {
+    sh.getRange(2, col, Math.max(sh.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+  });
+}
+
+function headerMap_(sh, headers) {
+  var lastCol = Math.max(sh.getLastColumn(), headers.length);
+  var row = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return String(v).trim(); });
+  var map = {};
+  headers.forEach(function (h) { map[h] = row.indexOf(h); });
+  return map;
+}
+
+function readRows_(sh, headers) {
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var width = Math.max(sh.getLastColumn(), headers.length);
+  var values = sh.getRange(2, 1, last - 1, width).getValues();
+  var map = headerMap_(sh, headers);
+  return values.map(function (r, i) {
+    var o = { _row: i + 2 };
+    headers.forEach(function (h) {
+      var j = map[h];
+      o[h] = j >= 0 ? r[j] : '';
+    });
+    return o;
+  }).filter(function (o) {
+    return headers.some(function (h) { return String(o[h]).trim() !== ''; });
+  });
+}
+
+/* ---------------- 값 정리 ---------------- */
+function digits_(v) { return String(v == null ? '' : v).replace(/\D/g, ''); }
+function str_(v) { return String(v == null ? '' : v).trim(); }
+
+function fmtRrn_(v) {
+  var d = digits_(v);
+  if (d.length === 13) return d.slice(0, 6) + '-' + d.slice(6);
+  return str_(v);
+}
+
+function fmtPhone_(v) {
+  var d = digits_(v);
+  if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
+  if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
+  return str_(v);
+}
+
+function fmtDate_(v) {
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    return Utilities.formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd');
+  }
+  var s = str_(v);
+  var d = digits_(s);
+  if (d.length === 8) return d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6);
+  return s.replace(/[./]/g, '-');
+}
+
+function nowDates_() {
+  var now = new Date();
+  return {
+    day: Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd'),
+    stamp: Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss')
+  };
+}
+
+function joinList_(v) {
+  if (Array.isArray(v)) return v.filter(function (x) { return str_(x); }).join(', ');
+  return str_(v);
+}
+
+/* ---------------- 고객정보 ---------------- */
+function listCustomers_() {
+  var sh = getSheet_(T_CUSTOMERS);
+  return readRows_(sh, HEADERS[T_CUSTOMERS]).map(function (o) {
+    return {
+      name: str_(o['이름']),
+      rrn: digits_(o['주민등록번호']),
+      rrnText: str_(o['주민등록번호']),
+      phone: str_(o['전화번호']),
+      address: str_(o['주소']),
+      job: str_(o['직업']),
+      bank: str_(o['은행명']),
+      account: str_(o['계좌번호']),
+      memo: str_(o['메모']),
+      createdAt: str_(o['등록일']),
+      updatedAt: str_(o['수정일'])
+    };
+  }).filter(function (c) { return c.name; });
+}
+
+/**
+ * 이름 + 주민등록번호 로 기존 고객을 찾고, 없으면 이름 + 전화번호 로 한 번 더 찾는다.
+ * 없으면 새 행을 추가하고, 있으면 비어 있지 않은 값만 갱신한다.
+ */
+function upsertCustomer_(c, dates) {
+  var sh = getSheet_(T_CUSTOMERS);
+  var H = HEADERS[T_CUSTOMERS];
+  var rows = readRows_(sh, H);
+  var rrn = digits_(c.rrn);
+  var name = str_(c.name);
+  var phone = digits_(c.phone);
+
+  var found = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (str_(rows[i]['이름']) !== name) continue;
+    if (rrn && digits_(rows[i]['주민등록번호']) === rrn) { found = rows[i]; break; }
+  }
+  if (!found && phone) {
+    for (var j = 0; j < rows.length; j++) {
+      if (str_(rows[j]['이름']) !== name) continue;
+      if (digits_(rows[j]['전화번호']) === phone) { found = rows[j]; break; }
+    }
+  }
+
+  if (found) {
+    var map = headerMap_(sh, H);
+    var updates = {
+      '전화번호': fmtPhone_(c.phone),
+      '주소': str_(c.address),
+      '직업': str_(c.job),
+      '은행명': str_(c.bank),
+      '계좌번호': str_(c.account),
+      '메모': str_(c.memo),
+      '수정일': dates.stamp
+    };
+    // 주민등록번호가 비어 있던 기존 행이면 채워 넣는다
+    if (rrn && !digits_(found['주민등록번호'])) updates['주민등록번호'] = fmtRrn_(rrn);
+
+    Object.keys(updates).forEach(function (k) {
+      var val = updates[k];
+      if (val === '' || val == null) return;              // 빈 값은 기존 유지
+      var col = map[k];
+      if (col < 0) return;
+      var cell = sh.getRange(found._row, col + 1).setValue(val);
+      if ((TEXT_COLS[T_CUSTOMERS] || []).indexOf(col + 1) >= 0) cell.setNumberFormat('@');
+    });
+    return { status: 'updated', row: found._row, name: name,
+             rrn: rrn ? fmtRrn_(rrn) : str_(found['주민등록번호']) };
+  }
+
+  var row = [name, rrn ? fmtRrn_(rrn) : '', fmtPhone_(c.phone), str_(c.address),
+             str_(c.job), str_(c.bank), str_(c.account), str_(c.memo),
+             dates.day, dates.stamp];
+  sh.appendRow(row);
+  var newRow = sh.getLastRow();
+  (TEXT_COLS[T_CUSTOMERS] || []).forEach(function (col) {
+    sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
+  });
+  return { status: 'created', row: newRow, name: name, rrn: rrn ? fmtRrn_(rrn) : '' };
+}
+
+/* ---------------- 청구이력 ---------------- */
+function addHistory_(c, b, dates, customerRrn) {
+  var sh = getSheet_(T_HISTORY);
+  var rrnText = digits_(c.rrn) ? fmtRrn_(c.rrn) : str_(customerRrn || '');
+  var row = [
+    dates.day,
+    str_(c.name),
+    rrnText,
+    joinList_(b.insurers != null ? b.insurers : b.insurer),
+    str_(b.treatType),
+    fmtDate_(b.accidentDate),
+    str_(b.hospital),
+    str_(b.diagnosis),
+    str_(b.memo),
+    dates.stamp
+  ];
+  sh.appendRow(row);
+  var newRow = sh.getLastRow();
+  (TEXT_COLS[T_HISTORY] || []).forEach(function (col) {
+    sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
+  });
+  return { row: newRow };
+}
+
+function listHistory_(limit) {
+  var sh = getSheet_(T_HISTORY);
+  var rows = readRows_(sh, HEADERS[T_HISTORY]).map(function (o) {
+    return {
+      date: str_(o['접수일자']),
+      name: str_(o['이름']),
+      rrn: str_(o['주민등록번호']),
+      insurer: str_(o['보험사']),
+      treatType: str_(o['치료구분']),
+      accidentDate: str_(o['사고일']),
+      hospital: str_(o['병원명']),
+      diagnosis: str_(o['진단명']),
+      memo: str_(o['메모']),
+      savedAt: str_(o['등록시각'])
+    };
+  });
+  rows.reverse();                       // 최신이 위로
+  var n = Number(limit) || 100;
+  return rows.slice(0, n);
+}
+
+/* ---------------- 웹앱 ---------------- */
 function doGet(e) {
-  ensure_();
   var p = (e && e.parameter) || {};
   var action = p.action || 'ping';
   var callback = p.callback || null;
   try {
     if (action === 'ping') {
-      return json_({ ok: true, version: VERSION, time: new Date().toISOString() }, callback);
+      return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
+                     time: nowDates_().stamp, sheet: ss_().getName() }, callback);
     }
     if (action === 'customers') {
-      return json_({ ok: true, customers: readCustomers_(), canary: getSetting_('canary') }, callback);
+      var customers = listCustomers_();
+      return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
+                     count: customers.length, customers: customers }, callback);
     }
-    if (action === 'claims') {
-      return json_({
-        ok: true,
-        version: VERSION,
-        claims: readClaims_(Number(p.limit) || 200, p.customerId || '', p.q || '')
-      }, callback);
+    if (action === 'history') {
+      var history = listHistory_(p.limit);
+      return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
+                     count: history.length, history: history }, callback);
     }
-    if (action === 'settings') {
-      return json_({ ok: true, canary: getSetting_('canary') }, callback);
-    }
-    return json_({ ok: false, error: 'unknown action: ' + action }, callback);
+    return json_({ ok: false, error: '알 수 없는 요청: ' + action }, callback);
   } catch (err) {
     return json_({ ok: false, error: String(err) }, callback);
   }
 }
 
-/* ---------------- POST ---------------- */
 function doPost(e) {
-  ensure_();
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
     var body = {};
-    try { body = JSON.parse(e.postData.contents || '{}'); } catch (x) { body = {}; }
+    try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { body = {}; }
     var action = body.action || '';
 
-    if (action === 'saveCustomer') return json_(saveCustomer_(body.customer || {}));
-    if (action === 'deleteCustomer') return json_(deleteCustomer_(body.id));
-    if (action === 'logClaim') return json_(logClaim_(body.claim || {}));
     if (action === 'saveClaim') return json_(saveClaim_(body));
-    if (action === 'deleteClaim') return json_(deleteClaim_(body.id));
-    if (action === 'setCanary') {
-      setSetting_('canary', body.canary || '');
-      return json_({ ok: true });
+    if (action === 'saveCustomer') {
+      var dates0 = nowDates_();
+      var c0 = { name: body.name, rrn: body.rrn, phone: body.phone, address: body.address,
+                 job: body.job, bank: body.bank, account: body.account, memo: body.memo };
+      if (!str_(c0.name)) return json_({ ok: false, error: '이름이 없습니다.' });
+      var r0 = upsertCustomer_(c0, dates0);
+      return json_({ ok: true, customer: r0, version: VERSION });
     }
-    return json_({ ok: false, error: 'unknown action: ' + action });
+    return json_({ ok: false, error: '알 수 없는 요청: ' + action });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   } finally {
@@ -167,285 +333,40 @@ function doPost(e) {
   }
 }
 
-/* ---------------- 고객 ---------------- */
-function readCustomers_() {
-  var sh = getSheet_(SHEET_CUSTOMERS);
-  var last = sh.getLastRow();
-  if (last < 2) return [];
-  var rows = sh.getRange(2, 1, last - 1, HEADERS.고객DB.length).getValues();
-  return rows.filter(function (r) { return r[0]; }).map(function (r) {
-    return {
-      id: String(r[0]), name: String(r[1]), phone: String(r[2]),
-      rrnEnc: String(r[3]), address: String(r[4]), email: String(r[5]),
-      company: String(r[6]), dept: String(r[7]), job: String(r[8]),
-      bank: String(r[9]), account: String(r[10]), holder: String(r[11]),
-      updatedAt: String(r[12])
-    };
-  });
-}
+function saveClaim_(b) {
+  var name = str_(b.name);
+  if (!name) return { ok: false, error: '고객 이름이 없습니다.' };
 
-function saveCustomer_(c) {
-  if (!c.id) c.id = 'c' + new Date().getTime();
-  var sh = getSheet_(SHEET_CUSTOMERS);
-  var last = sh.getLastRow();
-  var row = [c.id, c.name || '', c.phone || '', c.rrnEnc || '', c.address || '',
-             c.email || '', c.company || '', c.dept || '', c.job || '',
-             c.bank || '', c.account || '', c.holder || '',
-             new Date().toISOString()];
-  var target = -1;
-  if (last >= 2) {
-    var ids = sh.getRange(2, 1, last - 1, 1).getValues();
-    for (var i = 0; i < ids.length; i++) {
-      if (String(ids[i][0]) === String(c.id)) { target = i + 2; break; }
-    }
-  }
-  if (target > 0) sh.getRange(target, 1, 1, row.length).setValues([row]);
-  else sh.appendRow(row);
-  return { ok: true, id: c.id };
-}
-
-function deleteCustomer_(id) {
-  var sh = getSheet_(SHEET_CUSTOMERS);
-  var last = sh.getLastRow();
-  if (last < 2) return { ok: false, error: '고객 없음' };
-  var ids = sh.getRange(2, 1, last - 1, 1).getValues();
-  for (var i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
-      sh.deleteRow(i + 2);
-      return { ok: true };
-    }
-  }
-  return { ok: false, error: 'not found' };
-}
-
-/* ---------------- 청구 이력 ---------------- */
-function claimText_(v) {
-  if (v === null || v === undefined) return '';
-  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Seoul', "yyyy-MM-dd'T'HH:mm:ssXXX");
-  return String(v);
-}
-
-function claimCells_(c) {
+  var dates = nowDates_();
+  var c = {
+    name: name,
+    rrn: b.rrn || '',
+    phone: b.phone || '',
+    address: b.address || '',
+    job: b.job || '',
+    bank: b.bank || '',
+    account: b.account || '',
+    memo: b.memo || ''
+  };
+  var customer = upsertCustomer_(c, dates);
+  var history = addHistory_(c, b, dates, customer.rrn);
   return {
-    '청구일시': c.at ? new Date(c.at) : new Date(),
-    '보험사': c.insurer || '',
-    '보험사ID': c.insurerId || '',
-    '고객명': c.customerName || '',
-    '고객ID': c.customerId || '',
-    '사고일': c.accidentDate || '',
-    '진단명': c.diagnosis || '',
-    '병원': c.hospital || '',
-    '청구담보': Array.isArray(c.coverage) ? c.coverage.join(', ') : (c.coverage || ''),
-    '청구유형': c.claimKind || '',
-    '사고유형': c.accidentType || '',
-    '치료형태': c.treatType || '',
-    '사고경위': c.detail || '',
-    '사고장소': c.place || '',
-    '은행': c.bank || '',
-    '예금주': c.holder || '',
-    '계좌번호': c.account || '',
-    '계좌방식': c.accountMode || '',
-    '보상안내': recipientText_(c.recipient),
-    '선택기재': includeText_(c.include),
-    '수익자동일': c.beneficiarySame === false ? 'N' : 'Y',
-    '수익자명': c.beneficiaryName || ''
+    ok: true, app: 'claimmate-sheet', version: VERSION,
+    customer: customer, history: history, at: dates.stamp
   };
 }
 
-function recipientText_(arr) {
-  if (!Array.isArray(arr)) return arr ? String(arr) : '';
-  return arr.map(function (k) { return RECIPIENT_LABEL[k] || k; }).join(', ');
-}
-
-function includeText_(obj) {
-  if (!obj || typeof obj !== 'object') return '';
-  return Object.keys(obj).filter(function (k) { return obj[k]; })
-    .map(function (k) { return INCLUDE_LABEL[k] || k; }).join(', ');
-}
-
-/**
- * 청구 1건을 청구내역 시트에 기록하거나(새 청구ID) 갱신한다.
- * extra 로 파일명·페이지수·파일URL·상태·주민번호(암호화) 등을 넘길 수 있다.
- */
-function upsertClaim_(c, extra) {
-  var sh = getClaimSheet_();
-  var header = headerRow_(sh);
-  var cells = claimCells_(c);
-  if (extra) {
-    Object.keys(extra).forEach(function (k) { cells[k] = extra[k]; });
-  }
-  var id = String(c.id || c.claimId || '') || ('cl' + new Date().getTime());
-  cells['청구ID'] = id;
-  cells['갱신일시'] = new Date();
-
-  var last = sh.getLastRow();
-  var idCol = header.indexOf('청구ID') + 1;
-  var target = -1;
-  if (last >= 2 && idCol > 0) {
-    var ids = sh.getRange(2, idCol, last - 1, 1).getValues();
-    for (var i = 0; i < ids.length; i++) {
-      if (String(ids[i][0]) === id) { target = i + 2; break; }
-    }
-  }
-
-  if (target > 0) {
-    var row = sh.getRange(target, 1, 1, header.length).getValues()[0];
-    header.forEach(function (h, j) {
-      if (!cells.hasOwnProperty(h)) return;
-      var v = cells[h];
-      if (v === '' || v === null || v === undefined) return;  // 빈 값은 기존 유지
-      row[j] = v;
-    });
-    sh.getRange(target, 1, 1, header.length).setValues([row]);
-    return { ok: true, id: id, updated: true };
-  }
-
-  var newRow = header.map(function (h) {
-    return cells.hasOwnProperty(h) && cells[h] !== undefined ? cells[h] : '';
-  });
-  sh.appendRow(newRow);
-  return { ok: true, id: id, created: true };
-}
-
-function logClaim_(c) {
-  if (!c || (!c.customerName && !c.insurer)) return { ok: false, error: '청구 내용 없음' };
-  return upsertClaim_(c, { '상태': c.status || '발행완료' });
-}
-
-function saveClaim_(b) {
-  if (!b.pdfBase64) return { ok: false, error: 'pdfBase64 없음' };
-  var folder = getPdfFolder_();
-  var name = b.fileName || ('보험금청구서_' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmm') + '.pdf');
-  var blob = Utilities.newBlob(Utilities.base64Decode(b.pdfBase64), 'application/pdf', name);
-  var file = folder.createFile(blob);
-  try { file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW); } catch (e) {}
-
-  var claim = b.claim || {};
-  var c = {};
-  Object.keys(claim).forEach(function (k) { c[k] = claim[k]; });
-  c.id = String(b.claimId || claim.id || '') || ('cl' + new Date().getTime());
-  c.insurer = b.insurer || claim.insurer || '';
-  c.customerName = b.customerName || claim.customerName || '';
-  c.customerId = b.customerId || claim.customerId || '';
-
-  var res = upsertClaim_(c, {
-    '파일명': name,
-    '페이지수': b.pageCount || '',
-    '파일URL': file.getUrl(),
-    '상태': '드라이브 저장',
-    '주민번호(암호화)': b.rrnEnc || claim.rrnEnc || ''
-  });
-  return { ok: true, id: res.id, fileId: file.getId(), url: file.getUrl(), folder: PDF_FOLDER };
-}
-
-function deleteClaim_(id) {
-  var sh = getClaimSheet_();
-  var last = sh.getLastRow();
-  if (last < 2) return { ok: false, error: '청구 없음' };
-  var header = headerRow_(sh);
-  var idCol = header.indexOf('청구ID') + 1;
-  if (idCol < 1) return { ok: false, error: '청구ID 열 없음' };
-  var ids = sh.getRange(2, idCol, last - 1, 1).getValues();
-  for (var i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
-      sh.deleteRow(i + 2);
-      return { ok: true };
-    }
-  }
-  return { ok: false, error: 'not found' };
-}
-
-function readClaims_(limit, customerId, q) {
-  var sh = getClaimSheet_();
-  var last = sh.getLastRow();
-  if (last < 2) return [];
-  var header = headerRow_(sh);
-  var rows = sh.getRange(2, 1, last - 1, header.length).getValues();
-  var ql = q ? String(q).toLowerCase() : '';
-  var out = [];
-  for (var i = 0; i < rows.length; i++) {
-    var o = {};
-    for (var j = 0; j < header.length; j++) o[header[j]] = rows[i][j];
-    var cid = String(o['고객ID'] || '');
-    if (customerId && cid !== String(customerId)) continue;
-    if (ql) {
-      var hay = (String(o['고객명'] || '') + ' ' + String(o['진단명'] || '') + ' ' + String(o['보험사'] || '')).toLowerCase();
-      if (hay.indexOf(ql) < 0) continue;
-    }
-    var accDate = o['사고일'];
-    if (accDate instanceof Date) accDate = Utilities.formatDate(accDate, 'Asia/Seoul', 'yyyy-MM-dd');
-    out.push({
-      id: String(o['청구ID'] || ''),
-      at: claimText_(o['청구일시']),
-      insurer: String(o['보험사'] || ''),
-      insurerId: String(o['보험사ID'] || ''),
-      customerName: String(o['고객명'] || ''),
-      customerId: cid,
-      accidentDate: String(accDate || ''),
-      diagnosis: String(o['진단명'] || ''),
-      hospital: String(o['병원'] || ''),
-      coverage: String(o['청구담보'] || ''),
-      claimKind: String(o['청구유형'] || ''),
-      accidentType: String(o['사고유형'] || ''),
-      treatType: String(o['치료형태'] || ''),
-      detail: String(o['사고경위'] || ''),
-      place: String(o['사고장소'] || ''),
-      bank: String(o['은행'] || ''),
-      holder: String(o['예금주'] || ''),
-      account: String(o['계좌번호'] || ''),
-      accountMode: String(o['계좌방식'] || ''),
-      recipientText: String(o['보상안내'] || ''),
-      includeText: String(o['선택기재'] || ''),
-      beneficiarySame: String(o['수익자동일'] || '') !== 'N',
-      beneficiaryName: String(o['수익자명'] || ''),
-      fileName: String(o['파일명'] || ''),
-      pageCount: o['페이지수'] || '',
-      url: String(o['파일URL'] || ''),
-      status: String(o['상태'] || '')
-    });
-  }
-  out.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
-  return limit > 0 ? out.slice(0, limit) : out;
-}
-
-/* ---------------- 설정 ---------------- */
-function getSetting_(key) {
-  var sh = getSheet_(SHEET_SETTINGS);
-  var last = sh.getLastRow();
-  if (last < 2) return '';
-  var rows = sh.getRange(2, 1, last - 1, 2).getValues();
-  for (var i = 0; i < rows.length; i++) if (String(rows[i][0]) === key) return String(rows[i][1]);
-  return '';
-}
-
-function setSetting_(key, val) {
-  var sh = getSheet_(SHEET_SETTINGS);
-  var last = sh.getLastRow();
-  if (last >= 2) {
-    var rows = sh.getRange(2, 1, last - 1, 1).getValues();
-    for (var i = 0; i < rows.length; i++) {
-      if (String(rows[i][0]) === key) { sh.getRange(i + 2, 2).setValue(val); return; }
-    }
-  }
-  sh.appendRow([key, val]);
-}
-
-/* ---------------- 설치/테스트 ---------------- */
-function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('클레임메이트')
-    .addItem('시트 초기화', 'setup')
-    .addItem('PDF 폴더 만들기', function () { getPdfFolder_(); SpreadsheetApp.getActive().toast('보험금청구_PDF 폴더 준비'); })
-    .addToUi();
-}
-
+/* ---------------- 시트 꾸미기 (한 번만 실행) ---------------- */
 function setup() {
-  ensure_();
-  getPdfFolder_();
-  SpreadsheetApp.getActive().toast('고객DB · 청구내역 · 설정 시트와 PDF 폴더를 준비했습니다.');
-}
-
-/** 웹앱 배포 후 브라우저에서 열어 상태 확인용 */
-function doGetStatus() {
-  return json_({ ok: true, version: VERSION, folder: PDF_FOLDER });
+  var c = getSheet_(T_CUSTOMERS);
+  var h = getSheet_(T_HISTORY);
+  styleHeader_(c, HEADERS[T_CUSTOMERS].length);
+  styleHeader_(h, HEADERS[T_HISTORY].length);
+  c.setColumnWidths(1, 10, 120);
+  c.setColumnWidth(2, 140);
+  c.setColumnWidth(4, 300);
+  h.setColumnWidths(1, 10, 120);
+  h.setColumnWidth(4, 160);
+  h.setColumnWidth(7, 200);
+  ss_().toast('클레임메이트 시트 준비 완료');
 }

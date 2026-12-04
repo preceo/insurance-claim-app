@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 보험금 청구</title>
-<link rel="stylesheet" href="styles.css?v=1.4.1" />
+<link rel="stylesheet" href="styles.css?v=1.5.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -23,6 +23,7 @@
     <div class="top-actions">
       <button id="btnLock" class="icon-btn" title="잠금 상태">🔒</button>
       <button id="btnHistory" class="icon-btn" title="청구이력">📋</button>
+      <button id="btnSheet" class="icon-btn" title="구글 시트 연동">☁️</button>
       <button id="btnSettings" class="icon-btn" title="설정">⚙️</button>
     </div>
   </header>
@@ -57,7 +58,10 @@
           <h2 class="panel-title">고객을 선택하세요</h2>
           <p class="panel-sub" id="custSub">주민번호는 암호화되어 저장됩니다.</p>
         </div>
-        <button id="btnAddCustomer" class="btn btn-ghost btn-sm">＋ 새 고객</button>
+        <div class="head-btns">
+          <button id="btnSheetCustomers" class="btn btn-ghost btn-sm">☁️ 시트 고객</button>
+          <button id="btnAddCustomer" class="btn btn-ghost btn-sm">＋ 새 고객</button>
+        </div>
       </div>
 
       <div class="search-wrap">
@@ -267,6 +271,30 @@
       <h2 class="panel-title">청구서를 발행합니다</h2>
       <div id="summaryBox" class="summary-box"></div>
 
+      <div id="sheetSaveBox" class="sheet-save-box">
+        <label class="switch-row">
+          <input type="checkbox" id="chkSheetAuto" />
+          <span>시트에 고객정보 · 청구이력 자동 저장 <em>PDF를 만들면 구글 시트에 자동으로 기록됩니다</em></span>
+        </label>
+        <div class="field-grid">
+          <label class="field">
+            <span>치료구분</span>
+            <select id="fTreatType">
+              <option value="">자동 판별</option>
+              <option value="통원">통원</option>
+              <option value="입원">입원</option>
+              <option value="수술">수술</option>
+              <option value="진단">진단</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>메모 (선택)</span>
+            <input id="fSheetMemo" type="text" placeholder="예: 서류 3종 첨부" />
+          </label>
+        </div>
+        <p class="mini-note" id="sheetSaveNote">☁️ 구글 시트를 연결하면 발행할 때마다 자동으로 쌓입니다.</p>
+      </div>
+
       <button id="btnGenerate" class="btn btn-primary btn-lg">📄 청구서 PDF 만들기</button>
 
       <div id="resultBox" class="result-box hidden">
@@ -280,7 +308,7 @@
         <div class="result-actions">
           <a id="btnDownload" class="btn btn-primary" download>다운로드</a>
           <button id="btnShare" class="btn btn-ghost">📤 공유(모바일팩스)</button>
-          <button id="btnDrive" class="btn btn-ghost">☁️ 드라이브 저장</button>
+          <button id="btnDrive" class="btn btn-ghost">☁️ 시트에 기록 저장</button>
           <button id="btnPreview" class="btn btn-ghost">👁 미리보기</button>
         </div>
 
@@ -324,6 +352,7 @@
 <div id="customerModal" class="modal hidden">
   <div class="modal-card wide">
     <h3 id="custModalTitle">고객 등록</h3>
+    <button id="custSheet" class="btn btn-ghost btn-sm sheet-pick-btn">☁️ 시트에서 불러오기</button>
     <div class="field-grid">
       <label class="field"><span>이름</span><input id="cName" type="text" /></label>
       <label class="field"><span>연락처</span><input id="cPhone" type="tel" placeholder="010-0000-0000" /></label>
@@ -372,7 +401,7 @@
 
     <p class="list-count" id="histCount"></p>
     <div id="historyList" class="hist-list"></div>
-    <p class="mini-note" id="histNote">발행한 청구는 이 기기에 자동 저장되고, 설정에 Apps Script URL이 연결되어 있으면 구글 시트 '청구내역'과 함께 불러옵니다.</p>
+    <p class="mini-note" id="histNote">발행한 청구는 이 기기에 자동 저장됩니다. 구글 시트 기록은 상단 ☁️에서 확인할 수 있습니다.</p>
   </div>
 </div>
 
@@ -381,22 +410,14 @@
   <div class="modal-card wide">
     <h3>설정</h3>
 
-    <details class="guide" id="teamGuide">
-      <summary>👥 팀원 개별 설정 가이드 <em>내 시트 · 내 URL · 내 비번</em></summary>
-      <ol class="guide-steps">
-        <li><b>내 구글 시트 사본 만들기</b> — <a href="https://sheets.new" target="_blank" rel="noopener">새 스프레드시트</a>를 열고 이름을 <code>클레임메이트_내이름</code>으로 저장합니다.</li>
-        <li><b>Apps Script 붙여넣기</b> — 시트에서 [확장 프로그램] → [Apps Script] → <a id="guideScriptLink" href="https://github.com/preceo/insurance-claim-app/blob/main/apps_script.gs" target="_blank" rel="noopener">apps_script.gs</a> 전체를 복사해 붙여넣고 저장합니다.</li>
-        <li><b>웹앱으로 배포</b> — [배포] → [새 배포] → 유형 '웹 앱', 실행 '나', 액세스 '모든 사용자' → 나온 URL(<code>…/exec</code>)을 복사합니다.</li>
-        <li><b>내 설정 입력</b> — 아래 웹앱 URL 칸에 붙여넣고, 마스터 비밀번호를 <b>내 비밀번호</b>로 바꿔 저장합니다. (처음엔 체험용 1234로 잠금 해제 후 입력)</li>
-      </ol>
-      <p class="mini-note">팀원마다 시트·URL·비밀번호가 따로여서 서로의 고객은 보이지 않습니다. 기존 고객은 '고객DB 내보내기'로 받아 각자 시트에 옮길 수 있습니다.</p>
-    </details>
+    <div class="settings-sheet">
+      <div>
+        <strong>☁️ 구글 시트 연동</strong>
+        <p class="mini-note" id="setSheetStatus">연결되지 않았습니다 · 고객 불러오기와 청구이력 자동 저장</p>
+      </div>
+      <button id="setOpenSheet" class="btn btn-primary btn-sm">연결 설정</button>
+    </div>
 
-    <label class="field">
-      <span>Google Apps Script 웹앱 URL</span>
-      <input id="sAppsUrl" type="url" placeholder="https://script.google.com/macros/s/..../exec" />
-    </label>
-    <p class="mini-note">비워 두면 이 기기(localStorage)에만 저장합니다.</p>
     <label class="field">
       <span>마스터 비밀번호</span>
       <input id="sMaster" type="password" placeholder="비밀번호 (기존 비밀번호 확인)" />
@@ -408,7 +429,73 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.4.1 · 손해보험 11개사 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.5.0 · 손해보험 11개사 · 구글 시트 연동 · 저장소 <span id="settingsRepo"></span></p>
+  </div>
+</div>
+
+<!-- ===== 구글 시트 연동 모달 ===== -->
+<div id="sheetModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>☁️ 구글 시트 연동</h3>
+        <p class="modal-sub" id="shStatus">아직 연결하지 않았습니다.</p>
+      </div>
+      <button id="shClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+
+    <label class="field">
+      <span>Apps Script 웹앱 URL</span>
+      <input id="shUrl" type="url" placeholder="https://script.google.com/macros/s/..../exec" />
+    </label>
+    <div class="row-btns">
+      <button id="shSave" class="btn btn-primary btn-sm">저장</button>
+      <button id="shTest" class="btn btn-ghost btn-sm">연결 테스트</button>
+      <button id="shDisconnect" class="btn btn-ghost btn-sm">연결 해제</button>
+    </div>
+    <p class="mini-note" id="shTestNote"></p>
+
+    <div class="sheet-links">
+      <a class="btn btn-ghost btn-sm" href="https://docs.google.com/spreadsheets/d/1PnFb7xVxY9ao67T3RzGMMxbszyGtDLR9J_afsPgB5vM/edit" target="_blank" rel="noopener">📊 시트 열기</a>
+      <button id="shLoadCustomers" class="btn btn-ghost btn-sm">👥 고객 불러오기</button>
+      <button id="shLoadHistory" class="btn btn-ghost btn-sm">📋 최근 청구이력</button>
+    </div>
+    <p class="list-count" id="shCount"></p>
+    <div id="shList" class="hist-list"></div>
+
+    <details class="guide" id="sheetGuide">
+      <summary>처음 한 번만 하면 되는 설정 <em>약 2분 · 순서대로 따라 하세요</em></summary>
+      <ol class="guide-steps">
+        <li><b>시트 열기</b> — 위 <b>📊 시트 열기</b>를 눌러 대표님 드라이브의 『클레임메이트 고객·청구 관리』를 엽니다.</li>
+        <li><b>Apps Script 열기</b> — 시트 상단 메뉴 [확장 프로그램] → [Apps Script].</li>
+        <li><b>코드 붙여넣기</b> — 받으신 <code>claimmate_apps_script.txt</code> 내용 전체를 붙여넣고 저장합니다. (시트 ID는 이미 들어 있습니다) 팀원은 <a href="https://github.com/preceo/insurance-claim-app/blob/main/apps_script.gs" target="_blank" rel="noopener">apps_script.gs</a>를 쓰면 됩니다.</li>
+        <li><b>웹앱으로 배포</b> — [배포] → [새 배포] → 유형 '웹 앱', 실행 '나', 액세스 '모든 사용자' → 배포 → 나온 URL(<code>…/exec</code>)을 복사합니다.</li>
+        <li><b>URL 붙여넣기</b> — 위 칸에 붙여넣고 <b>저장</b> → <b>연결 테스트</b>. '연결됨'이 나오면 끝입니다.</li>
+      </ol>
+      <p class="mini-note">이 URL을 아는 사람은 시트에 기록할 수 있으니 남에게 공유하지 마세요. 시트는 비공개로 유지됩니다.</p>
+    </details>
+  </div>
+</div>
+
+<!-- ===== 시트 고객 불러오기 모달 ===== -->
+<div id="importModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>👥 시트에서 고객 불러오기</h3>
+        <p class="modal-sub" id="impSub">이름 · 전화번호로 검색하고, 고객을 누르면 폼에 자동으로 채워집니다.</p>
+      </div>
+      <button id="impClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+    <div class="search-wrap">
+      <input id="impSearch" type="search" placeholder="이름 · 전화번호" autocomplete="off" />
+    </div>
+    <div class="row-btns">
+      <button id="impReload" class="btn btn-ghost btn-sm">🔄 시트에서 새로고침</button>
+      <button id="impOpenSheet" class="btn btn-ghost btn-sm">☁️ 연동 설정</button>
+    </div>
+    <p class="list-count" id="impCount"></p>
+    <div id="impList" class="customer-list"></div>
   </div>
 </div>
 
@@ -417,6 +504,6 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="app.js?v=1.4.1"></script>
+<script src="app.js?v=1.5.0"></script>
 </body>
 </html>
