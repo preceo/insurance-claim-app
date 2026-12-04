@@ -1681,6 +1681,7 @@
     }
     if (state.lastClaimId === id) state.lastClaimId = null;
     renderHistory();
+    renderCustomers();   // 고객 카드의 '최근 청구' 줄도 맞춘다
     toast(fromSheet
       ? '화면에서 감췄습니다. 시트 원본은 구글 시트에서 직접 지우세요.'
       : (target.sheetSaved
@@ -1703,6 +1704,7 @@
     state.lastClaimId = null;
     store.saveClaims();
     renderHistory();
+    renderCustomers();   // 고객 카드의 '최근 청구' 줄도 지운다 (고객 정보 자체는 그대로)
     toast('이 기기 청구 이력 ' + n + '건을 비웠습니다. 고객 정보는 그대로입니다.', 3000);
   }
 
