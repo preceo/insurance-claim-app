@@ -373,6 +373,8 @@ html, body {
   max-width: 88vw; text-align: center;
 }
 .toast.hidden { display: none; }
+/* 가장자리 조정 중에는 하단 버튼을 가리지 않게 위로 올린다 */
+body.crop-open .toast { bottom: 186px; }
 
 /* ===== 인쇄 ===== */
 @media (min-width: 720px) {
