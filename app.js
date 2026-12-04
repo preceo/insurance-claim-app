@@ -1446,9 +1446,8 @@
         '<div class="attach-body">' +
           '<div class="attach-name">' + (i + 1) + '. ' + esc(a.name) + '</div>' +
           '<div class="attach-size">' + a.kind.toUpperCase() +
-            (a.edited ? '<span class="edited-tag">보정</span>' : '') +
-            ' · ' + fmtSize(a.size) + '</div>' +
-        '</div>' +
+            (a.edited ? ' <span class="edited-tag">보정</span>' : '') +
+            ' · ' + fmtSize(a.size) + '</div>' +        '</div>' +
         '<div class="attach-actions">' +
           (a.kind === 'image' ? '<button class="mini-btn mini-text" data-act="crop" title="자르기 · 원근 보정">✂️ 보정</button>' : '') +
           '<button class="mini-btn" data-act="up" title="위로">↑</button>' +
