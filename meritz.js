@@ -1,4 +1,5 @@
-/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.2)
+/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.3)
+   - v1.1.3: Google OAuth 클라이언트 ID 를 meritzok 프로젝트 전용 ID 로 교체.
    - v1.1.2: 발송 준비 시트 하단의 ✅ 발송 완료 버튼을 없애고 📤 모바일 팩스 공유 하나만 전체 폭으로.
               (메인 목록의 발송 완료·재발송은 그대로. 공유 직후 안내 줄의 발송 완료로도 기록됩니다.)
    - v1.1.1: 휴대폰(안드로이드 크롬)에서도 바로 보이는 미리보기 — pdf.js 로 각 페이지를 캔버스에 그림.
@@ -24,10 +25,10 @@
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
   var DEFAULT_FAX = '0505-048-1000';   // 메리츠화재 팩스번호 기본값
-  var VERSION = '1.1.2';
+  var VERSION = '1.1.3';
 
   /* Google OAuth (대표님이 발급한 OAuth 2.0 클라이언트 ID) */
-  var CLIENT_ID = '738293047949-2244haq4ni3l0v41g2frr943vtsvur7v.apps.googleusercontent.com';
+  var CLIENT_ID = '352064307967-9lifikohkra7mrhdmhkciosdc06vcaor.apps.googleusercontent.com';
   var SCOPE = 'https://www.googleapis.com/auth/drive';
   var DRIVE = 'https://www.googleapis.com/drive/v3';
   var UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
