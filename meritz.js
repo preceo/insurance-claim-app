@@ -630,7 +630,7 @@
     } catch (e) {
       var m = (e && e.message) || '로그인하지 못했습니다.';
       toast('Google 로그인을 마치지 못했습니다 — ' + m + originHint(), 4800);
-      state.needsLogin = true;
+      state.needsLogin = /만료|expired|invalid_grant|401/i.test(m);
       render();
     } finally {
       setLoginButton();
@@ -901,7 +901,7 @@
     } else if (appsOn) {
       pendingHint = '<b>' + esc(state.folderName) + '</b> 폴더를 보고 있습니다. 새 PDF를 올린 뒤 <b>🔄</b> 를 누르면 목록이 갱신됩니다.';
     } else {
-      pendingHint = '위에서 <b>Google 계정으로 로그인</b>하면 내 드라이브 <b>' + esc(state.folderName) + '</b> 폴더의 PDF가 자동으로 뜨고, <b>PDF 파일 직접 선택</b>으로 고른 PDF는 이 기기에 보관됩니다.';
+      pendingHint = '드라이브 없이도 <b>📄 PDF 파일 직접 선택</b>으로 고른 PDF가 이 기기에 보관되어 3개월 관리됩니다.';
     }
     hint.innerHTML = pendingHint;
 
@@ -969,7 +969,7 @@
     if (!items.length) {
       var msg = state.demo ? '데모 대기 파일이 없습니다.'
         : (!googleConnected() && !(state.conn === 'apps' && state.url)
-          ? 'Google 계정으로 로그인하거나, <b>📄 PDF 파일 직접 선택</b>으로 PDF를 고르면 여기에 뜹니다.<br><span>고른 PDF는 이 기기에 보관됩니다(📱).</span>'
+          ? '아직 발송 대기 PDF가 없습니다.<br><span>위의 <b>Google 로그인</b>으로 드라이브 목록을 불러오거나, 아래 <b>📄 PDF 파일 직접 선택</b>으로 이 기기에 보관하세요.</span>'
           : '발송 대기 중인 PDF가 없습니다.<br><span>새 PDF를 <b>' + esc(state.folderName) + '</b> 폴더에 올리고 🔄 를 눌러 주세요.</span>');
       box.innerHTML = '<div class="empty">' + msg + '</div>';
       return;
