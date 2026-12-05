@@ -15,7 +15,7 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.2';
+  var VERSION = '1.0.3';
 
   var state = {
     url: '',
@@ -311,6 +311,7 @@
 
   function demoSeed() {
     var now = Date.now();
+    var d185 = new Date(now - 185 * 86400000).toISOString();
     var d95 = new Date(now - 95 * 86400000).toISOString();
     var d87 = new Date(now - 87 * 86400000).toISOString();
     demo.files = [
@@ -323,7 +324,7 @@
     demo.hist['id:demo-b'] = {
       _key: 'id:demo-b', id: 'demo-b', name: '20260901_박정호_가설동_5명합본.pdf',
       sentAt: d95, count: 2, mode: 'whole', pages: 15, note: '5명 합본 · 통째로 발송',
-      sends: [{ at: d95, mode: 'whole' }], segDone: {}
+      sends: [{ at: d185, mode: 'whole' }, { at: d95, mode: 'whole' }], segDone: {}
     };
     demo.hist['id:demo-c'] = {
       _key: 'id:demo-c', id: 'demo-c', name: '20260910_최서연_가설동.pdf',
