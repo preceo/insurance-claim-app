@@ -15,7 +15,7 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.1';
+  var VERSION = '1.0.2';
 
   var state = {
     url: '',
@@ -755,6 +755,16 @@
     }
   }
 
+  /* 휴대폰에서만 공유 시트를 쓴다. PC 브라우저는 canShare 가 true 여도 OS 공유창이 떠
+     모바일팩스로 넘길 수 없으므로, PC 에서는 PDF 다운로드로 안내한다. */
+  function canShareFiles(file) {
+    var ua = navigator.userAgent || '';
+    var mobile = /Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+    if (!mobile || !file || !navigator.canShare) return false;
+    try { return navigator.canShare({ files: [file] }); } catch (e) { return false; }
+  }
+
   async function doShare(blob, name) {
     var fax = (state.fax || '').trim();
     if (fax) {
@@ -764,18 +774,14 @@
     var file;
     try { file = new File([blob], name, { type: 'application/pdf' }); }
     catch (e) { file = null; }
-    if (file && navigator.canShare) {
-      var can = false;
-      try { can = navigator.canShare({ files: [file] }); } catch (e) { can = false; }
-      if (can) {
-        try {
-          await navigator.share({ files: [file], title: name });
-          show($('#postShare'), true);
-          toast('📤 공유했습니다. 전송 후 ✅ 발송 완료를 눌러 주세요.', 3400);
-          return 'shared';
-        } catch (e) {
-          if (e && e.name === 'AbortError') return 'cancel';
-        }
+    if (canShareFiles(file)) {
+      try {
+        await navigator.share({ files: [file], title: name });
+        show($('#postShare'), true);
+        toast('📤 공유했습니다. 전송 후 ✅ 발송 완료를 눌러 주세요.', 3400);
+        return 'shared';
+      } catch (e) {
+        if (e && e.name === 'AbortError') return 'cancel';
       }
     }
     downloadBlob(blob, name);
