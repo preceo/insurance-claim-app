@@ -680,7 +680,7 @@
   function fillSendSheet(it, r) {
     var pages = Number(it.pages) || 0;
     $('#sendMeta').textContent = pagesLabel(pages) + (it.updatedText ? ' · ' + it.updatedText : '');
-    $('#factPages').innerHTML = esc(pagesLabel(pages)) + (pages > PER_PERSON ? ' <small>(' + PER_PERSON + 'p 기준)</small>' : '');
+    $('#factPages').innerHTML = esc(pagesLabel(pages)) + (pages > PER_PERSON && pages % PER_PERSON === 0 ? ' <small>(' + PER_PERSON + 'p 기준)</small>' : '');
     $('#factCount').textContent = (r.count || 0) + '회';
     $('#factLast').textContent = r.sentAt ? fmtDate(r.sentAt) + ' (' + (ddInfo(r) ? ddInfo(r).label : '') + ')' : '아직 없음';
     $('#factNote').textContent = r.note || '—';
