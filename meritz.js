@@ -1,6 +1,9 @@
-/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리
+/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.0)
    - 팀원 공유용: 특정 사용자의 드라이브 ID·폴더 ID·고객명을 코드에 두지 않습니다.
-   - 각자 자기 Apps Script 웹앱 URL 을 ⚙️ 에 넣으면 자기 드라이브에서 동작합니다. */
+   - 기본 연결: 🔵 Google 계정으로 로그인 (Google Identity Services + Drive API v3 직접 호출).
+     로그인하면 내 드라이브의 '메리츠 가설동' 폴더를 찾고(없으면 생성) PDF 목록·이력 파일을 읽습니다.
+   - 고급: 기존 Apps Script 웹앱 URL 방식도 ⚙️ 설정에 남겨 둡니다(하위 호환).
+   - 드라이브 없이: 📄 PDF 파일 직접 선택 → 이 기기(IndexedDB)에 보관하고 3개월 관리. */
 (function () {
   'use strict';
 
@@ -10,22 +13,36 @@
     hist: 'meritz_hist_v1',
     fax: 'meritz_fax',
     tab: 'meritz_tab',
-    sync: 'meritz_last_sync'
+    sync: 'meritz_last_sync',
+    conn: 'meritz_conn'        // 'google' | 'apps' | ''
   };
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.7';
+  var VERSION = '1.1.0';
+
+  /* Google OAuth (대표님이 발급한 OAuth 2.0 클라이언트 ID) */
+  var CLIENT_ID = '738293047949-2244haq4ni3l0v41g2frr943vtsvur7v.apps.googleusercontent.com';
+  var SCOPE = 'https://www.googleapis.com/auth/drive';
+  var DRIVE = 'https://www.googleapis.com/drive/v3';
+  var UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+  var APPROVED_ORIGIN = 'https://preceo.github.io';
+
+  /* 기기 보관(IndexedDB) */
+  var IDB_NAME = 'meritz_local_pdfs';
+  var IDB_STORE = 'files';
 
   var state = {
     url: '',
+    conn: '',            // '' | 'google' | 'apps'
     folderName: '메리츠 가설동',
-    files: [],
+    driveFiles: [],      // 드라이브 PDF 목록
+    localFiles: [],      // 이 기기 보관 PDF (IndexedDB)
     hist: {},
     tab: 'pending',
     doneFilter: 'all',
     demo: false,
-    send: null,          // { id, name, key, pages, bytes, manual }
+    send: null,          // { id, name, local, localKey, pages, bytes, manualFile }
     split: false,
     expand: {},          // 완료 목록 펼침
     fax: '',
@@ -33,7 +50,16 @@
     bytesCache: {},
     guideCode: '',
     lastSync: null,
-    connChecked: false
+    connChecked: false,
+    /* Google 드라이브 */
+    token: '',
+    tokenExp: 0,
+    tokenClient: null,
+    folderId: '',
+    histFileId: '',
+    histTimer: null,
+    needsLogin: false,
+    localReady: false
   };
 
   /* ---------------- 도우미 ---------------- */
@@ -232,6 +258,422 @@
     return '<span class="pg' + (p > PER_PERSON ? ' multi' : '') + '">' + esc(pagesLabel(p)) + '</span>';
   }
 
+  /* ---------------- 기기 보관 (IndexedDB: meritz_local_pdfs) ---------------- */
+  var idbPromise = null;
+  function idbOpen() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise(function (resolve, reject) {
+      if (!window.indexedDB) { reject(new Error('이 브라우저는 기기 보관을 지원하지 않습니다.')); return; }
+      var req;
+      try { req = indexedDB.open(IDB_NAME, 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error('기기 보관 저장소를 열지 못했습니다.')); };
+    });
+    return idbPromise;
+  }
+  function idbAll() {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readonly');
+        var req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = function () { resolve(req.result || []); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+  function idbGet(key) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readonly');
+        var req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+  function idbPut(rec) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(rec);
+        tx.oncomplete = function () { resolve(rec); };
+        tx.onerror = function () { reject(tx.error); };
+        tx.onabort = function () { reject(tx.error); };
+      });
+    });
+  }
+  function idbDel(key) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(key);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  }
+  async function reloadLocal() {
+    try {
+      var rows = await idbAll();
+      rows.sort(function (a, b) { return new Date(b.addedAt || 0) - new Date(a.addedAt || 0); });
+      state.localFiles = rows;
+    } catch (e) {
+      state.localFiles = [];
+      if (e && e.message) toast('기기 보관 목록을 읽지 못했습니다 — ' + e.message, 3200);
+    }
+    state.localReady = true;
+    return state.localFiles;
+  }
+  function localItems() {
+    return (state.localFiles || []).map(function (r) {
+      return {
+        id: r.key, localKey: r.key, name: r.name, pages: Number(r.pages) || 0,
+        size: Number(r.size) || 0, local: true, addedAt: r.addedAt || '',
+        updatedText: r.addedAt ? '보관 ' + fmtShort(r.addedAt) : ''
+      };
+    });
+  }
+  function allFiles() { return (state.driveFiles || []).concat(localItems()); }
+
+  async function addLocalPdf(file) {
+    var buf = new Uint8Array(await file.arrayBuffer());
+    var pages = 0;
+    try { pages = await pageCount(buf); } catch (e) { pages = 0; }
+    var key = 'loc:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    var rec = {
+      key: key,
+      name: file.name || '가설동.pdf',
+      pages: pages,
+      size: file.size || buf.length,
+      addedAt: new Date().toISOString(),
+      blob: new Blob([buf], { type: 'application/pdf' })
+    };
+    await idbPut(rec);
+    await reloadLocal();
+    setTab('pending');
+    render();
+    toast('📱 이 기기에 보관했습니다' + (pages ? ' · ' + pagesLabel(pages) : '') + ' — 목록에서 보내기를 누르세요.', 3400);
+    return key;
+  }
+
+  async function deleteLocal(item) {
+    var key = item.localKey || item.id;
+    if (!confirm('이 기기에서 삭제할까요?\n\n' + (item.name || '') + '\n발송 기록도 함께 지웁니다. 드라이브 원본은 그대로입니다.')) return;
+    try { await idbDel(key); } catch (e) { }
+    Object.keys(state.hist).forEach(function (k) {
+      var r = state.hist[k];
+      if (!r) return;
+      if ((r.id && r.id === key) || (!r.id && item.name && r.name === item.name)) delete state.hist[k];
+    });
+    persist();
+    pushRemote();
+    await reloadLocal();
+    render();
+    toast('기기에서 삭제했습니다.');
+  }
+
+  /* ---------------- Google 로그인 (GIS) + Drive REST API ---------------- */
+  function gisReady() {
+    return !!(window.google && window.google.accounts && window.google.accounts.oauth2);
+  }
+  function waitGis(timeoutMs) {
+    if (gisReady()) return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      var started = Date.now();
+      var t = setInterval(function () {
+        if (gisReady()) { clearInterval(t); resolve(); }
+        else if (Date.now() - started > (timeoutMs || 12000)) {
+          clearInterval(t);
+          reject(new Error('구글 로그인 스크립트를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.'));
+        }
+      }, 180);
+    });
+  }
+  function tokenClient() {
+    if (state.tokenClient) return state.tokenClient;
+    state.tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID,
+      scope: SCOPE,
+      ux_mode: 'popup',
+      callback: function () { },
+      error_callback: function () { }
+    });
+    return state.tokenClient;
+  }
+  async function requestToken(prompt) {
+    await waitGis();
+    var client = tokenClient();
+    return new Promise(function (resolve, reject) {
+      var asked = false;
+      client.callback = function (resp) {
+        asked = true;
+        if (resp && resp.access_token) {
+          state.token = resp.access_token;
+          state.tokenExp = Date.now() + (Math.max(60, (Number(resp.expires_in) || 3600) - 60) * 1000);
+          resolve(resp);
+        } else {
+          reject(new Error((resp && (resp.error_description || resp.error)) || '로그인하지 못했습니다.'));
+        }
+      };
+      client.error_callback = function (err) {
+        asked = true;
+        reject(new Error((err && (err.message || err.type)) || '로그인을 취소했습니다.'));
+      };
+      try {
+        client.requestAccessToken({ prompt: prompt || '' });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+  function originHint() {
+    try {
+      if (location.origin && location.origin !== APPROVED_ORIGIN) {
+        return ' — 지금 주소(' + location.origin + ')는 Google Console 승인 JS 원본이 아닙니다.';
+      }
+    } catch (e) { }
+    return '';
+  }
+  function googleConnected() { return state.conn === 'google' && !!state.token; }
+
+  async function ensureToken() {
+    if (state.token && (!state.tokenExp || Date.now() < state.tokenExp)) return state.token;
+    var res = await requestToken('');   // 조용히 갱신 시도
+    return res.access_token;
+  }
+
+  async function driveFetch(url, opts, retried) {
+    opts = opts || {};
+    try {
+      await ensureToken();
+    } catch (e) {
+      state.needsLogin = true;
+      render();
+      throw new Error((e && e.message) || '드라이브 로그인이 필요합니다.');
+    }
+    var headers = {};
+    Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
+    headers.Authorization = 'Bearer ' + state.token;
+    var res = await fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' });
+    if (res.status === 401) {
+      state.token = '';
+      if (!retried) {
+        try {
+          await requestToken('');
+          return driveFetch(url, opts, true);
+        } catch (e) { }
+      }
+      state.needsLogin = true;
+      render();
+      throw new Error('로그인이 만료되었습니다. 다시 로그인해 주세요.');
+    }
+    if (!res.ok) {
+      var detail = '';
+      try {
+        var j = await res.json();
+        detail = (j && j.error && j.error.message) || '';
+      } catch (e) { }
+      if (res.status === 403 && /has not been used|accessNotConfigured|disabled/i.test(detail)) {
+        detail = 'Google Drive API가 꺼져 있습니다. Cloud Console에서 Drive API를 사용 설정해 주세요.';
+      }
+      if (res.status === 403 && /insufficient|scope/i.test(detail)) {
+        detail = '드라이브 권한이 부족합니다. 다시 로그인해 주세요.';
+      }
+      throw new Error(detail || ('드라이브 오류 ' + res.status));
+    }
+    return res;
+  }
+
+  function escQ(s) { return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+  async function driveFindFolder(name) {
+    var q = "name = '" + escQ(name) + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'root' in parents";
+    var res = await driveFetch(DRIVE + '/files?q=' + encodeURIComponent(q) + '&fields=' + encodeURIComponent('files(id,name)') + '&pageSize=10&spaces=drive');
+    var d = await res.json();
+    return (d.files && d.files[0]) || null;
+  }
+  async function driveEnsureFolder() {
+    if (state.folderId) return state.folderId;
+    var f = await driveFindFolder(state.folderName);
+    if (!f) {
+      var res = await driveFetch(DRIVE + '/files?fields=' + encodeURIComponent('id,name'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: state.folderName, mimeType: 'application/vnd.google-apps.folder' })
+      });
+      f = await res.json();
+      toast('내 드라이브에 ‘' + state.folderName + '’ 폴더를 만들었습니다.', 3200);
+    }
+    state.folderId = f.id;
+    return f.id;
+  }
+  async function driveListFiles(folderId) {
+    var out = [], pageToken = '', guard = 0;
+    do {
+      var q = "'" + escQ(folderId) + "' in parents and mimeType = 'application/pdf' and trashed = false";
+      var url = DRIVE + '/files?q=' + encodeURIComponent(q) +
+        '&fields=' + encodeURIComponent('nextPageToken,files(id,name,size,modifiedTime)') +
+        '&orderBy=' + encodeURIComponent('modifiedTime desc') + '&pageSize=200&spaces=drive' +
+        (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
+      var res = await driveFetch(url);
+      var d = await res.json();
+      (d.files || []).forEach(function (f) {
+        out.push({
+          id: f.id, name: f.name, pages: 0,
+          size: Number(f.size) || 0, updated: f.modifiedTime || '',
+          updatedText: f.modifiedTime ? fmtShort(f.modifiedTime) : ''
+        });
+      });
+      pageToken = d.nextPageToken || '';
+    } while (pageToken && ++guard < 5);
+    return out;
+  }
+  async function driveFindHistFile(folderId) {
+    var q = "name = '_meritz_history.json' and '" + escQ(folderId) + "' in parents and trashed = false";
+    var res = await driveFetch(DRIVE + '/files?q=' + encodeURIComponent(q) + '&fields=' + encodeURIComponent('files(id,name,modifiedTime)') + '&pageSize=5');
+    var d = await res.json();
+    return (d.files && d.files[0]) || null;
+  }
+  async function driveReadHist(folderId) {
+    var f = await driveFindHistFile(folderId);
+    if (!f) return;
+    state.histFileId = f.id;
+    try {
+      var res = await driveFetch(DRIVE + '/files/' + encodeURIComponent(f.id) + '?alt=media');
+      var data = await res.json();
+      var recs = (data && data.records) ? data.records : (data && typeof data === 'object' ? data : {});
+      mergeHistInto(recs);
+      persist();
+    } catch (e) { /* 이력 파일이 비었거나 깨졌으면 이 기기 기록을 그대로 씁니다 */ }
+  }
+  function mergeHistInto(remoteRecords) {
+    var remote = normalizeHist(remoteRecords || {});
+    Object.keys(remote).forEach(function (k) {
+      var r = remote[k];
+      state.hist[k] = state.hist[k] ? mergeRec(state.hist[k], r) : cloneRec(r, k);
+    });
+    state.hist = normalizeHist(state.hist);
+  }
+  async function driveWriteHist() {
+    if (state.conn !== 'google' || !state.folderId || !state.token) return;
+    var body = JSON.stringify({ v: 1, updated: new Date().toISOString(), records: state.hist }, null, 0);
+    if (!state.histFileId) {
+      var f = await driveFindHistFile(state.folderId);
+      if (f) state.histFileId = f.id;
+    }
+    if (state.histFileId) {
+      await driveFetch(UPLOAD + '/files/' + encodeURIComponent(state.histFileId) + '?uploadType=media', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: body
+      });
+    } else {
+      var fd = new FormData();
+      fd.append('metadata', new Blob([JSON.stringify({
+        name: '_meritz_history.json', parents: [state.folderId], mimeType: 'application/json'
+      })], { type: 'application/json' }));
+      fd.append('file', new Blob([body], { type: 'application/json' }));
+      var res = await driveFetch(UPLOAD + '/files?uploadType=multipart&fields=' + encodeURIComponent('id'), {
+        method: 'POST', body: fd
+      });
+      var j = await res.json();
+      state.histFileId = j.id;
+    }
+  }
+  function scheduleHistPush() {
+    if (state.conn !== 'google' || !state.folderId) return;
+    clearTimeout(state.histTimer);
+    state.histTimer = setTimeout(function () {
+      driveWriteHist().catch(function () {
+        toast('드라이브 이력 저장 실패 — 이 기기에만 기록했습니다.', 3200);
+      });
+    }, 900);
+  }
+
+  async function driveLoad(opts) {
+    opts = opts || {};
+    try {
+      await ensureToken();
+      var fid = await driveEnsureFolder();
+      var files = await driveListFiles(fid);
+      state.driveFiles = files;
+      await driveReadHist(fid);
+      state.needsLogin = false;
+      state.lastSync = new Date().toISOString();
+      lsSet(LS.sync, state.lastSync);
+      render();
+      prefetchPages();
+    } catch (e) {
+      state.driveFiles = state.driveFiles || [];
+      render();
+      if (!opts.silent) toast('드라이브 목록을 불러오지 못했습니다 — ' + (e.message || '연결 실패'), 3600);
+    }
+  }
+
+  async function googleLogin(opts) {
+    opts = opts || {};
+    clearTimeout(state.histTimer);
+    var btn = $('#btnGoogleTop');
+    if (btn) { btn.disabled = true; btn.textContent = '🔵 로그인 중…'; }
+    try {
+      await requestToken(opts.prompt || '');
+      state.conn = 'google';
+      lsSet(LS.conn, 'google');
+      state.needsLogin = false;
+      state.folderId = '';
+      state.histFileId = '';
+      closeAllSheets();
+      render();
+      toast('🔵 구글 드라이브에 연결했습니다.', 2200);
+      await driveLoad();
+    } catch (e) {
+      var m = (e && e.message) || '로그인하지 못했습니다.';
+      toast('Google 로그인을 마치지 못했습니다 — ' + m + originHint(), 4800);
+      state.needsLogin = true;
+      render();
+    } finally {
+      setLoginButton();
+    }
+  }
+
+  function googleLogout(ask) {
+    if (ask && !confirm('이 기기에서 구글 드라이브 연결을 해제할까요?\n발송 이력은 이 기기에 남습니다.')) return;
+    try {
+      if (state.token && window.google && window.google.accounts && window.google.accounts.oauth2 && window.google.accounts.oauth2.revoke) {
+        window.google.accounts.oauth2.revoke(state.token, function () { });
+      }
+    } catch (e) { }
+    state.token = '';
+    state.tokenExp = 0;
+    state.folderId = '';
+    state.histFileId = '';
+    state.driveFiles = [];
+    state.needsLogin = false;
+    state.conn = state.url ? 'apps' : '';
+    if (state.conn === 'apps') lsSet(LS.conn, 'apps'); else lsDel(LS.conn);
+    render();
+    toast('드라이브 연결을 해제했습니다.');
+  }
+
+  function setLoginButton() {
+    var label = state.needsLogin ? '🔵 다시 로그인 (드라이브 연결)' : '🔵 Google 계정으로 로그인 (드라이브 연결)';
+    ['#btnGoogleTop', '#btnGoogleLogin'].forEach(function (sel) {
+      var b = $(sel);
+      if (!b) return;
+      b.disabled = false;
+      b.textContent = label;
+    });
+    var sub = $('#loginSub');
+    if (sub) {
+      sub.innerHTML = state.needsLogin
+        ? '⚠️ 로그인이 만료되었습니다. 아래 버튼을 한 번 더 눌러 주세요. (보안을 위해 1시간마다 만료됩니다)'
+        : 'Google 계정으로 로그인하면 내 드라이브의 <b>' + esc(state.folderName) + '</b> 폴더 PDF가 자동으로 뜹니다. 한 번만 하면 됩니다.';
+    }
+    var badge = $('#loginBadge');
+    if (badge) badge.textContent = state.needsLogin ? '다시 로그인' : '1회만';
+  }
+
   /* ---------------- Apps Script 연결 ---------------- */
   function withFolder(qs) {
     var f = (state.folderName || '').trim();
@@ -302,7 +744,9 @@
   }
   /* 서버 저장은 실패해도 화면은 그대로 (이 기기 기록 유지) */
   function pushRemote(fn) {
-    if (state.demo || !state.url) return;
+    if (state.demo) return;
+    if (state.conn === 'google') { scheduleHistPush(); return; }
+    if (!state.url || typeof fn !== 'function') return;
     fn().catch(function () { toast('드라이브 저장 실패 — 이 기기에만 기록했습니다.', 3200); });
   }
 
@@ -385,7 +829,25 @@
     if (item.manualFile) {
       return item.manualFile.arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
     }
+    if (item.local || item.localKey) {
+      return idbGet(item.localKey || item.id).then(function (rec) {
+        if (!rec || !rec.blob) throw new Error('기기에 보관된 PDF를 찾지 못했습니다.');
+        return rec.blob.arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+      });
+    }
     if (state.demo) return demoBytes(item.id);
+    if (state.conn === 'google') {
+      if (state.bytesCache[item.id]) return Promise.resolve(state.bytesCache[item.id]);
+      return driveFetch(DRIVE + '/files/' + encodeURIComponent(item.id) + '?alt=media').then(function (res) {
+        return res.arrayBuffer();
+      }).then(function (ab) {
+        var bytes = new Uint8Array(ab);
+        state.bytesCache[item.id] = bytes;
+        var keys = Object.keys(state.bytesCache);
+        if (keys.length > 4) delete state.bytesCache[keys[0]];
+        return bytes;
+      });
+    }
     if (state.bytesCache[item.id]) return Promise.resolve(state.bytesCache[item.id]);
     return apiFile(item.id).then(function (d) {
       var bytes = base64ToBytes(d.data);
@@ -415,6 +877,8 @@
     var pending = pendingItems();
     var done = doneItems();
     var needs = done.filter(function (d) { return d.dd && d.dd.need; });
+    var logged = googleConnected();
+    var appsOn = state.conn === 'apps' && !!state.url;
 
     $('#cntPending').textContent = pending.length;
     $('#cntDone').textContent = done.length;
@@ -422,16 +886,23 @@
     $('#doneBadge').textContent = done.length + '건';
     $('#chipResend').textContent = needs.length;
 
-    show($('#connectBanner'), !state.demo && !state.url);
+    show($('#loginCard'), !state.demo && !logged && !appsOn);
     show($('#demoBanner'), state.demo);
     show($('#resendBanner'), needs.length > 0);
     $('#resendCount').textContent = needs.length;
+    setLoginButton();
 
     var hint = $('#pendingHint');
-    var pendingHint = state.demo
-      ? '데모 모드입니다. <b>보내기</b>를 누르면 실제 PDF가 만들어져 공유/저장까지 확인할 수 있습니다.'
-      : (!state.url ? '상단 <b>⚙️</b> 에서 구글 드라이브를 연결하면 <b>메리츠 가설동</b> 폴더의 PDF가 자동으로 뜹니다.'
-        : '<b>' + esc(state.folderName) + '</b> 폴더를 보고 있습니다. 새 PDF를 올린 뒤 <b>🔄</b> 를 누르면 목록이 갱신됩니다.');
+    var pendingHint;
+    if (state.demo) {
+      pendingHint = '데모 모드입니다. <b>보내기</b>를 누르면 실제 PDF가 만들어져 공유/저장까지 확인할 수 있습니다.';
+    } else if (logged) {
+      pendingHint = '<b>' + esc(state.folderName) + '</b> 폴더를 보고 있습니다. 새 PDF를 올린 뒤 <b>🔄</b> 를 누르면 목록이 갱신됩니다.';
+    } else if (appsOn) {
+      pendingHint = '<b>' + esc(state.folderName) + '</b> 폴더를 보고 있습니다. 새 PDF를 올린 뒤 <b>🔄</b> 를 누르면 목록이 갱신됩니다.';
+    } else {
+      pendingHint = '위에서 <b>Google 계정으로 로그인</b>하면 내 드라이브 <b>' + esc(state.folderName) + '</b> 폴더의 PDF가 자동으로 뜨고, <b>PDF 파일 직접 선택</b>으로 고른 PDF는 이 기기에 보관됩니다.';
+    }
     hint.innerHTML = pendingHint;
 
     renderPending(pending);
@@ -441,27 +912,37 @@
 
   function pendingItems() {
     var out = [];
-    (state.files || []).forEach(function (f) {
+    allFiles().forEach(function (f) {
       var r = findRec(f);
-      if (!isDone(r)) out.push({ id: f.id, name: f.name, pages: (r && r.pages) || f.pages || 0, updatedText: f.updatedText, rec: r });
+      if (!isDone(r)) {
+        out.push({
+          id: f.id, name: f.name, pages: (r && r.pages) || f.pages || 0,
+          updatedText: f.updatedText, local: !!f.local, localKey: f.localKey, rec: r
+        });
+      }
     });
     return out;
   }
 
   function doneItems() {
-    var byName = {};
-    (state.files || []).forEach(function (f) { if (f.name) byName[f.name] = f; });
+    var byName = {}, byId = {};
+    allFiles().forEach(function (f) {
+      if (f.name) byName[f.name] = f;
+      if (f.id) byId[f.id] = f;
+    });
     var out = [];
     Object.keys(state.hist).forEach(function (k) {
       var r = state.hist[k];
       if (!isDone(r)) return;
-      var f = (r.id && (state.files || []).filter(function (x) { return x.id === r.id; })[0]) || byName[r.name] || null;
+      var f = (r.id && byId[r.id]) || byName[r.name] || null;
       out.push({
         key: k,
         id: r.id || (f && f.id) || '',
         name: r.name || (f && f.name) || '(이름 없음)',
         pages: r.pages || (f && f.pages) || 0,
         updatedText: f && f.updatedText,
+        local: !!(f && f.local),
+        localKey: (f && f.localKey) || (String(r.id || '').indexOf('loc:') === 0 ? r.id : ''),
         rec: r,
         dd: ddInfo(r)
       });
@@ -475,12 +956,20 @@
     return out;
   }
 
+  function localBadge(it) {
+    return it && it.local ? '<span class="pg local">📱 기기 보관</span>' : '';
+  }
+  function delBtn(it) {
+    return it && it.local ? '<button type="button" class="delbtn" data-act="del" title="기기에서 삭제">🗑</button>' : '';
+  }
+
   function renderPending(items) {
     var box = $('#pendingList');
     box.innerHTML = '';
     if (!items.length) {
       var msg = state.demo ? '데모 대기 파일이 없습니다.'
-        : (!state.url ? '구글 드라이브를 연결하면 발송 대기 PDF가 여기에 뜹니다.'
+        : (!googleConnected() && !(state.conn === 'apps' && state.url)
+          ? 'Google 계정으로 로그인하거나, <b>📄 PDF 파일 직접 선택</b>으로 PDF를 고르면 여기에 뜹니다.<br><span>고른 PDF는 이 기기에 보관됩니다(📱).</span>'
           : '발송 대기 중인 PDF가 없습니다.<br><span>새 PDF를 <b>' + esc(state.folderName) + '</b> 폴더에 올리고 🔄 를 눌러 주세요.</span>');
       box.innerHTML = '<div class="empty">' + msg + '</div>';
       return;
@@ -491,8 +980,8 @@
       el.innerHTML =
         '<div class="body">' +
         '<span class="nm">' + esc(it.name) + '</span>' +
-        '<div class="mt">' + pagesBadge(it.pages) + (it.updatedText ? '<span>' + esc(it.updatedText) + '</span>' : '') +
-        (it.rec && it.rec.note ? '<span>📝 ' + esc(it.rec.note) + '</span>' : '') + '</div>' +
+        '<div class="mt">' + localBadge(it) + pagesBadge(it.pages) + (it.updatedText ? '<span>' + esc(it.updatedText) + '</span>' : '') +
+        (it.rec && it.rec.note ? '<span>📝 ' + esc(it.rec.note) + '</span>' : '') + delBtn(it) + '</div>' +
         '</div>' +
         '<div class="acts">' +
         '<button type="button" class="btn primary" data-act="send">📤 보내기</button>' +
@@ -502,6 +991,8 @@
       el.querySelector('[data-act="mark"]').addEventListener('click', function () {
         markSent(it, 'whole', { silentSheet: true });
       });
+      var del = el.querySelector('[data-act="del"]');
+      if (del) del.addEventListener('click', function () { deleteLocal(it); });
       box.appendChild(el);
     });
   }
@@ -531,8 +1022,10 @@
         '<span class="nm">' + esc(it.name) + '</span>' +
         '<div class="mt">' +
         (it.dd ? '<span class="dd ' + it.dd.cls + '">' + esc(it.dd.label) + '</span>' : '') +
+        localBadge(it) +
         pagesBadge(it.pages) +
         '<span>발송 ' + esc(fmtShort(r.sentAt)) + (it.dd ? ' · ' + it.dd.days + '일 경과' : '') + ' · ' + (r.count || 1) + '회</span>' +
+        delBtn(it) +
         '</div>' + noteLine +
         '</div>' +
         '<div class="acts">' +
@@ -541,6 +1034,8 @@
         '</div>';
       el.querySelector('[data-act="resend"]').addEventListener('click', function () { openSend(it); });
       el.querySelector('[data-act="more"]').addEventListener('click', function () { toggleMore(it); });
+      var del0 = el.querySelector('[data-act="del"]');
+      if (del0) del0.addEventListener('click', function () { deleteLocal(it); });
       box.appendChild(el);
 
       if (state.expand[it.key]) {
@@ -552,13 +1047,16 @@
           return '<div style="font-size:11.8px;color:#5d6b7d">· ' + esc(fmtDate(s.at)) + ' · ' + (s.mode === 'split' ? '3장씩 나눠서' : '통째로') + '</div>';
         }).join('') || '<div style="font-size:11.8px;color:#93a1b4">발송 기록이 없습니다.</div>';
         ex.innerHTML =
-          '<div style="font-size:12px;font-weight:800;color:#40536c;margin-bottom:6px">발송 이력 ' + (r.count || 1) + '회</div>' + hist +
+          '<div style="font-size:12px;font-weight:800;color:#40536c;margin-bottom:6px">발송 이력 ' + (r.count || 1) + '회' + (it.local ? ' · 📱 기기 보관' : '') + '</div>' + hist +
           '<div class="row" style="margin-top:9px">' +
           '<button type="button" class="btn line sm" data-act="note" style="flex:1">📝 메모</button>' +
           '<button type="button" class="btn ghost sm" data-act="undo" style="flex:1">↩ 발송 대기로</button>' +
-          '</div>';
+          '</div>' +
+          (it.local ? '<div class="row" style="margin-top:6px"><button type="button" class="btn line sm" data-act="del2" style="flex:1;color:#a8142c">🗑 기기에서 삭제</button></div>' : '');
         ex.querySelector('[data-act="note"]').addEventListener('click', function () { openNote(it); });
         ex.querySelector('[data-act="undo"]').addEventListener('click', function () { undoDone(it); });
+        var del2 = ex.querySelector('[data-act="del2"]');
+        if (del2) del2.addEventListener('click', function () { deleteLocal(it); });
         box.appendChild(ex);
       }
     });
@@ -582,21 +1080,19 @@
     opts = opts || {};
     if (state.demo) {
       if (!demo.files) demoSeed();
-      state.files = demo.files.slice();
+      state.driveFiles = demo.files.slice();
       state.hist = normalizeHist(Object.assign({}, demo.hist, state.hist));
       render();
       return;
     }
-    if (!state.url) {
-      state.files = [];
-      render();
-      return;
-    }
+    await reloadLocal();
+    if (state.conn === 'google') { await driveLoad(opts); return; }
+    if (state.conn !== 'apps' || !state.url) { state.driveFiles = []; render(); return; }
     try {
       var d = await apiList();
       var files = d.files || [];
       files.forEach(function (f) { delete f.hist; });
-      state.files = files;
+      state.driveFiles = files;
       (d.files || []).forEach(function (f) {
         if (f.hist) {
           var ck = canonicalKey(f);
@@ -623,8 +1119,8 @@
   /* 목록에 15p·5명분 배지가 보이도록 페이지 수를 조용히 확인 (작은 파일부터 몇 개만) */
   async function prefetchPages() {
     if (state.prefetching || state.demo) return;
-    if (!state.url) return;
-    var targets = (state.files || []).filter(function (f) { return !(Number(f.pages) > 0) && (!f.size || f.size < 2500000); }).slice(0, 4);
+    if (!googleConnected() && !(state.conn === 'apps' && state.url)) return;
+    var targets = allFiles().filter(function (f) { return !f.local && !(Number(f.pages) > 0) && (!f.size || f.size < 2500000); }).slice(0, 4);
     if (!targets.length) return;
     state.prefetching = true;
     for (var i = 0; i < targets.length; i++) {
@@ -651,6 +1147,8 @@
       pages: Number(item.pages) || 0,
       updatedText: item.updatedText || '',
       manualFile: item.manualFile || null,
+      local: !!item.local || String(item.id || '').indexOf('loc:') === 0,
+      localKey: item.localKey || (String(item.id || '').indexOf('loc:') === 0 ? item.id : ''),
       rec: item.rec || findRec(item) || null
     };
     state.send = it;
@@ -660,7 +1158,7 @@
     show($('#previewBox'), false);
     openSheet('sheetSend');
     $('#sendName').textContent = it.name;
-    $('#sendMeta').textContent = (it.manualFile ? '이 기기에서 고른 파일' : (state.demo ? '데모 파일' : state.folderName + ' 폴더')) + ' · 불러오는 중…';
+    $('#sendMeta').textContent = (it.local ? '📱 기기 보관' : it.manualFile ? '이 기기에서 고른 파일' : (state.demo ? '데모 파일' : state.folderName + ' 폴더')) + ' · 불러오는 중…';
     $('#sendFacts').style.opacity = '.4';
     $('#sendBody').scrollTop = 0;
     try {
@@ -894,8 +1392,33 @@
     $('#inFolderName').value = state.folderName || '메리츠 가설동';
     $('#connStatus').textContent = state.url ? '저장된 주소가 있습니다. [연결 확인]으로 확인할 수 있습니다.' : '아직 연결하지 않았습니다.';
     $('#syncStatus').textContent = state.lastSync ? '마지막 동기화 ' + fmtDate(state.lastSync) + ' ' + new Date(state.lastSync).toTimeString().slice(0, 5) : '';
+    updateGoogleCard();
     openSheet('sheetSettings');
   }
+
+  function updateGoogleCard() {
+    var on = googleConnected();
+    var st = $('#gStatus');
+    if (st) {
+      if (on) {
+        st.innerHTML = '✅ 연결됨 — <b>' + esc(state.folderName) + '</b> 폴더 · PDF ' + (state.driveFiles || []).length + '건' +
+          (state.lastSync ? ' <span style="color:#93a1b4">· ' + new Date(state.lastSync).toTimeString().slice(0, 5) + ' 동기화</span>' : '');
+      } else if (state.needsLogin) {
+        st.innerHTML = '⚠️ 로그인이 만료되었습니다. 아래 버튼을 눌러 다시 연결해 주세요.';
+      } else {
+        st.innerHTML = '아직 로그인하지 않았습니다.';
+      }
+    }
+    show($('#btnGoogleLogin'), !on);
+    show($('#gActions'), on);
+    var link = $('#gFolderLink');
+    if (link) {
+      show(link, on && !!state.folderId);
+      if (on && state.folderId) link.href = 'https://drive.google.com/drive/folders/' + state.folderId;
+    }
+    setLoginButton();
+  }
+
   async function doPing() {
     var url = $('#inAppsUrl').value.trim();
     var folder = $('#inFolderName').value.trim() || '메리츠 가설동';
@@ -916,19 +1439,24 @@
   function saveConn() {
     var url = $('#inAppsUrl').value.trim();
     var folder = $('#inFolderName').value.trim() || '메리츠 가설동';
+    var folderChanged = folder !== state.folderName;
     state.url = url;
     state.folderName = folder;
     lsSet(LS.url, url);
     lsSet(LS.folder, folder);
+    if (folderChanged) { state.folderId = ''; state.histFileId = ''; }
+    if (url) { state.conn = 'apps'; lsSet(LS.conn, 'apps'); }
     closeSheet('sheetSettings');
-    if (!url) { render(); return; }
+    if (!url) { render(); if (folderChanged && googleConnected()) driveLoad(); return; }
     toast('저장했습니다. 폴더 목록을 불러옵니다…', 2200);
     loadFiles();
   }
   function disconnect() {
-    if (!confirm('이 기기에서 드라이브 연결을 해제할까요?\n발송 이력은 이 기기에 남습니다.')) return;
+    if (!confirm('이 기기에서 Apps Script 연결을 해제할까요?\n발송 이력은 이 기기에 남습니다.')) return;
     state.url = '';
     lsDel(LS.url);
+    if (state.conn === 'apps') { state.conn = ''; lsDel(LS.conn); }
+    state.driveFiles = [];
     closeSheet('sheetSettings');
     render();
     toast('연결을 해제했습니다.');
@@ -941,10 +1469,12 @@
       var res = await fetch('meritz_apps_script.txt', { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       state.guideCode = await res.text();
-      $('#codePreview').textContent = state.guideCode.slice(0, 260) + '\n… (아래 [코드 복사]로 전체 복사)';
+      var prev = $('#codePreview');
+      if (prev) prev.textContent = state.guideCode.slice(0, 260) + '\n… (아래 [코드 복사]로 전체 복사)';
       return state.guideCode;
     } catch (e) {
-      $('#codePreview').textContent = '코드를 불러오지 못했습니다. 아래 [파일 받기]를 눌러 주세요.';
+      var p = $('#codePreview');
+      if (p) p.textContent = '코드를 불러오지 못했습니다. 아래 [파일 받기]를 눌러 주세요.';
       return '';
     }
   }
@@ -952,12 +1482,14 @@
     '[메리츠 가설동 · 모바일 팩스 앱]',
     'https://preceo.github.io/insurance-claim-app/meritz.html',
     '',
-    '1) 링크를 열고 오른쪽 위 ❓ 를 누르면 3단계 안내가 나옵니다.',
-    '2) script.google.com → 새 프로젝트 → 코드 붙여넣기 → [배포] 웹 앱 (실행: 나 / 액세스: 모든 사용자)',
-    '3) 나온 주소(.../exec)를 앱 ⚙️ 에 붙여넣고 저장하면 내 드라이브에 \'메리츠 가설동\' 폴더가 자동으로 만들어집니다.',
+    '3단계면 끝납니다.',
+    '1) 위 링크를 엽니다.',
+    '2) 화면의 [🔵 Google 계정으로 로그인 (드라이브 연결)] → 드라이브 허용 (딱 한 번)',
+    '3) 내 드라이브에 생긴 \'메리츠 가설동\' 폴더에 PDF를 올리고 앱에서 🔄 를 누릅니다.',
     '',
-    'PDF를 그 폴더에 올리면 목록에 뜨고, 모바일 팩스로 바로 보낼 수 있어요.',
-    '보낸 파일은 90일(3개월) 뒤에 재발송 필요로 다시 올라옵니다.'
+    'PDF에서 [보내기] → [📤 모바일 팩스 공유] → 모바일팩스로 전송 → [✅ 발송 완료] 순서입니다.',
+    '보낸 파일은 90일(3개월) 뒤에 자동으로 재발송 목록에 올라옵니다.',
+    '드라이브를 안 쓰려면 [📄 PDF 파일 직접 선택]으로 고른 PDF가 이 기기에 보관됩니다(📱 기기 보관).'
   ].join('\n');
 
   async function copyShareMsg() {
@@ -984,25 +1516,45 @@
     try { return new URLSearchParams(location.search); } catch (e) { return new URLSearchParams(''); }
   }
 
+  async function trySilentLogin() {
+    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+      state.needsLogin = true;
+      render();
+      return;
+    }
+    try {
+      await requestToken('');
+      state.needsLogin = false;
+      render();
+      await driveLoad({ silent: true });
+    } catch (e) {
+      state.needsLogin = true;
+      render();
+    }
+  }
+
   function init() {
     var p = params();
     state.demo = p.get('demo') === '1';
+    state.conn = state.demo ? '' : (lsGet(LS.conn, '') || '');
+    state.url = state.demo ? '' : lsGet(LS.url, '');
+    if (state.url && !state.conn) state.conn = 'apps';
+    state.folderName = lsGet(LS.folder, '메리츠 가설동') || '메리츠 가설동';
+    state.hist = loadLocalHist();
+    state.lastSync = lsGet(LS.sync, '') || null;
     if (state.demo) {
       demoSeed();
-      state.files = demo.files.slice();
+      state.driveFiles = demo.files.slice();
       state.hist = normalizeHist(demo.hist);
-    } else {
-      state.url = lsGet(LS.url, '');
-      state.folderName = lsGet(LS.folder, '메리츠 가설동') || '메리츠 가설동';
-      state.hist = loadLocalHist();
-      state.lastSync = lsGet(LS.sync, '') || null;
     }
     var apps = (p.get('apps') || p.get('url') || '').trim();
-    if (apps && !state.demo) { state.url = apps; lsSet(LS.url, apps); }
+    if (apps && !state.demo) { state.url = apps; state.conn = 'apps'; lsSet(LS.url, apps); lsSet(LS.conn, 'apps'); }
     var folder = (p.get('folder') || '').trim();
     if (folder && !state.demo) { state.folderName = folder; lsSet(LS.folder, folder); }
 
     state.fax = lsGet(LS.fax, '');
+
+    function on(sel, ev, fn) { var el = $(sel); if (el) el.addEventListener(ev, fn); }
 
     /* 탭 */
     $$('#tabs button').forEach(function (b) {
@@ -1012,15 +1564,29 @@
       c.addEventListener('click', function () { state.doneFilter = c.getAttribute('data-f'); render(); });
     });
 
+    /* 구글 로그인 */
+    on('#btnGoogleTop', 'click', function () { googleLogin(); });
+    on('#btnGoogleLogin', 'click', function () { googleLogin(); });
+    on('#btnGSync', 'click', function () {
+      if (!googleConnected()) { toast('먼저 Google 계정으로 로그인해 주세요.'); return; }
+      toast('드라이브에서 목록을 불러옵니다…', 1600);
+      driveLoad();
+    });
+    on('#btnGOut', 'click', function () { googleLogout(true); });
+    on('#btnDemoStart', 'click', function () {
+      var u = new URL(location.href); u.searchParams.set('demo', '1'); location.href = u.toString();
+    });
+
     /* 상단 */
     $('#btnRefresh').addEventListener('click', function () {
-      if (!state.demo && !state.url) { openSettings(); return; }
-      toast('목록을 새로고침합니다…', 1500);
-      loadFiles();
+      if (state.demo) { loadFiles(); return; }
+      if (googleConnected()) { toast('드라이브에서 목록을 새로고침합니다…', 1500); driveLoad(); return; }
+      if (state.conn === 'apps' && state.url) { toast('목록을 새로고침합니다…', 1500); loadFiles(); return; }
+      openSettings();
     });
     $('#btnSettings').addEventListener('click', openSettings);
-    $('#btnGuide').addEventListener('click', function () { openSheet('sheetGuide'); loadGuideCode(); });
-    $('#btnConnectNow').addEventListener('click', function () { openSheet('sheetGuide'); loadGuideCode(); });
+    $('#btnGuide').addEventListener('click', function () { openSheet('sheetGuide'); });
+    on('#btnConnectNow', 'click', function () { openSheet('sheetGuide'); });
     $('#btnResendShow').addEventListener('click', function () {
       state.doneFilter = 'resend'; setTab('done'); render(); window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -1062,21 +1628,25 @@
       updateFaxShow();
     });
 
-    /* 파일 직접 선택 */
+    /* 파일 직접 선택 → 이 기기(IndexedDB)에 보관 */
     $('#btnPick').addEventListener('click', function () { $('#fileInput').click(); });
-    $('#fileInput').addEventListener('change', function () {
+    $('#fileInput').addEventListener('change', async function () {
       var f = $('#fileInput').files && $('#fileInput').files[0];
       if (!f) return;
       if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { toast('PDF 파일만 열 수 있습니다.'); return; }
-      openSend({ name: f.name, id: '', pages: 0, manualFile: f });
+      try {
+        await addLocalPdf(f);
+      } catch (e) {
+        toast('기기에 보관하지 못했습니다 — ' + (e.message || '저장 실패'), 3600);
+      }
       $('#fileInput').value = '';
     });
 
     /* 설정 */
-    $('#btnPing').addEventListener('click', doPing);
-    $('#btnSaveConn').addEventListener('click', saveConn);
-    $('#btnDisconnect').addEventListener('click', disconnect);
-    $('#btnSyncNow').addEventListener('click', function () {
+    on('#btnPing', 'click', doPing);
+    on('#btnSaveConn', 'click', saveConn);
+    on('#btnDisconnect', 'click', disconnect);
+    on('#btnSyncNow', 'click', function () {
       if (!state.url) { toast('먼저 드라이브를 연결해 주세요.'); return; }
       $('#syncStatus').textContent = '동기화 중…';
       loadFiles().then(function () {
@@ -1085,9 +1655,9 @@
     });
 
     /* 가이드 */
-    $('#btnCopyCode').addEventListener('click', copyGuideCode);
-    $('#btnCopyMsg').addEventListener('click', copyShareMsg);
-    $('#btnGuideToSettings').addEventListener('click', function () { closeSheet('sheetGuide'); openSettings(); });
+    on('#btnCopyCode', 'click', copyGuideCode);
+    on('#btnCopyMsg', 'click', copyShareMsg);
+    on('#btnGuideToSettings', 'click', function () { closeSheet('sheetGuide'); openSettings(); });
 
     /* 메모 */
     $('#btnNoteSave').addEventListener('click', saveNote);
@@ -1107,8 +1677,11 @@
     state.tab = savedTab === 'done' ? 'done' : 'pending';
 
     render();
-    if (state.demo) { render(); return; }
-    if (state.url) loadFiles({ silent: true });
+    updateGoogleCard();
+    reloadLocal().then(function () { render(); updateGoogleCard(); });
+    if (state.demo) return;
+    if (state.conn === 'google') trySilentLogin();
+    else if (state.conn === 'apps' && state.url) loadFiles({ silent: true });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

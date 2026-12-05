@@ -88,6 +88,12 @@
   .btn.ok{background:var(--ok)}
   .btn.ghost{background:#eef2f8;color:var(--navy)}
   .btn.line{background:#fff;color:var(--navy);border:1.5px solid #ccd7e5}
+  .btn.google{
+    background:#fff;color:#1a73e8;border:1.5px solid #cfe0fb;box-shadow:0 1px 4px rgba(60,64,67,.16);
+    font-weight:800;font-size:15px;padding:15px 16px;letter-spacing:-.2px
+  }
+  .btn.google:active{background:#f2f7ff}
+  .btn.google:disabled{opacity:.6}
   .btn.sm{padding:9px 12px;font-size:13px;border-radius:10px;width:auto}
   .btn:disabled{opacity:.45}
   .row{display:flex;gap:8px}
@@ -124,6 +130,15 @@
     background:#eef2f8;color:#40536c;border-radius:7px;padding:2px 6px
   }
   .pg.multi{background:#eaf3ff;color:#1b4f8a}
+  .pg.local{background:#e6f7f2;color:#12664f}
+  .delbtn{background:none;border:0;padding:0 2px;margin-left:auto;font-size:13px;line-height:1;opacity:.6;cursor:pointer}
+  .delbtn:active{opacity:1}
+  details.adv{padding:14px 16px}
+  details.adv summary{cursor:pointer;font-size:13.5px;font-weight:800;color:var(--navy);list-style:none}
+  details.adv summary::-webkit-details-marker{display:none}
+  details.adv summary:before{content:"▸ ";color:#8b96a6}
+  details.adv[open] summary:before{content:"▾ "}
+  details.adv .advbody{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
   .dd{
     display:inline-flex;align-items:center;font-size:11px;font-weight:800;border-radius:7px;padding:2px 7px;
     background:#eef7f2;color:#1d6b53
@@ -312,10 +327,16 @@
     <button type="button" class="btn sm ghost" id="btnDemoExit">데모 종료</button>
   </div>
 
-  <div id="connectBanner" class="banner off hidden">
-    <span class="grow">⚙️ <b>구글 드라이브 연결이 필요합니다.</b><br>팀원 각자 자기 계정으로 아래 안내를 한 번만 따라 하면 됩니다.</span>
-    <button type="button" class="btn sm" id="btnConnectNow">연결하기</button>
-  </div>
+  <!-- 구글 드라이브 연결 (미연결일 때만) -->
+  <section class="card" id="loginCard">
+    <h2>🔵 구글 드라이브 연결 <span class="badge" id="loginBadge">1회만</span></h2>
+    <p class="sub" id="loginSub">Google 계정으로 로그인하면 내 드라이브의 <b>메리츠 가설동</b> 폴더 PDF가 자동으로 뜹니다. 한 번만 하면 됩니다.</p>
+    <button type="button" class="btn google" id="btnGoogleTop">🔵 Google 계정으로 로그인 (드라이브 연결)</button>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="btn line" id="btnDemoStart">🧪 데모로 둘러보기</button>
+    </div>
+    <p class="hint">드라이브 없이 쓰려면 <b>📄 PDF 파일 직접 선택</b>으로 고른 PDF가 이 기기에 보관됩니다(📱 기기 보관).</p>
+  </section>
 
   <div id="resendBanner" class="banner resend hidden">
     <span class="grow">🔄 <b>3개월 재발송 필요</b> <b id="resendCount">0</b>건 — 발송일 기준 90일이 지났거나 D-7 이내입니다.</span>
@@ -346,7 +367,7 @@
     <div class="list" id="doneList"></div>
   </section>
 
-  <div class="ver">meritz v1.0.7 · 프라임에셋 · 팀원 공유용</div>
+  <div class="ver">meritz v1.1.0 · 프라임에셋 · 팀원 공유용</div>
 </main>
 
 <!-- ===== 발송 준비 ===== -->
@@ -422,30 +443,49 @@
 <div class="sheet" id="sheetSettings">
   <div class="panel">
     <div class="phead">
-      <div class="tt"><strong>⚙️ 구글 드라이브 연결</strong><span>팀원 각자 자기 계정으로 한 번만</span></div>
+      <div class="tt"><strong>⚙️ 드라이브 연결</strong><span>팀원 각자 자기 계정으로 한 번만</span></div>
       <button type="button" class="icon-btn" data-close="sheetSettings" title="닫기">✕</button>
     </div>
     <div class="pbody">
       <div class="card" style="margin-bottom:12px">
-        <div class="field" style="margin-top:0">
-          <label for="inAppsUrl">Apps Script 웹앱 URL (…/exec)</label>
-          <input id="inAppsUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" />
-          <div class="hint">❓ 팀원 연결 가이드의 순서대로 배포하면 이 주소가 나옵니다.</div>
+        <h2 style="font-size:14px;margin-bottom:8px">🔵 구글 드라이브</h2>
+        <p class="sub" id="gStatus" style="margin-bottom:12px">아직 로그인하지 않았습니다.</p>
+        <button type="button" class="btn google" id="btnGoogleLogin">🔵 Google 계정으로 로그인 (드라이브 연결)</button>
+        <div class="row" style="margin-top:8px" id="gActions">
+          <button type="button" class="btn line" id="btnGSync">🔄 동기화</button>
+          <button type="button" class="btn ghost" id="btnGOut">연결 해제</button>
         </div>
-        <div class="field">
-          <label for="inFolderName">드라이브 폴더 이름</label>
-          <input id="inFolderName" autocomplete="off" placeholder="메리츠 가설동" />
-          <div class="hint">처음 연결할 때 이 이름의 폴더가 내 드라이브에 없으면 자동으로 만듭니다.</div>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <button type="button" class="btn line" id="btnPing">연결 확인</button>
-          <button type="button" class="btn primary" id="btnSaveConn">저장</button>
-        </div>
-        <p class="hint" id="connStatus">아직 확인하지 않았습니다.</p>
+        <p class="hint"><a id="gFolderLink" href="#" target="_blank" rel="noopener" class="hidden">📂 드라이브에서 폴더 열기</a></p>
+        <p class="hint">처음 로그인하면 내 드라이브의 <b>메리츠 가설동</b> 폴더를 찾아 연결합니다. 폴더가 없으면 자동으로 만듭니다.</p>
       </div>
+
+      <details class="card adv" style="margin-bottom:12px">
+        <summary>고급: Apps Script URL로 연결</summary>
+        <div class="advbody">
+          <div class="field" style="margin-top:0">
+            <label for="inAppsUrl">Apps Script 웹앱 URL (…/exec)</label>
+            <input id="inAppsUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" />
+            <div class="hint">Google 로그인을 쓰시면 이 칸은 비워 두세요. 예전에 배포한 주소가 있으면 여기에 넣어도 됩니다.</div>
+          </div>
+          <div class="field">
+            <label for="inFolderName">드라이브 폴더 이름</label>
+            <input id="inFolderName" autocomplete="off" placeholder="메리츠 가설동" />
+            <div class="hint">처음 연결할 때 이 이름의 폴더가 내 드라이브에 없으면 자동으로 만듭니다.</div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="btn line" id="btnPing">연결 확인</button>
+            <button type="button" class="btn primary" id="btnSaveConn">저장</button>
+          </div>
+          <p class="hint" id="connStatus">아직 확인하지 않았습니다.</p>
+          <div class="row" style="margin-top:8px">
+            <a class="btn ghost sm" href="meritz_apps_script.txt" download style="flex:1;text-decoration:none;text-align:center">⬇ Apps Script 코드 받기</a>
+          </div>
+        </div>
+      </details>
+
       <div class="card" style="margin-bottom:12px">
         <h2 style="font-size:13.5px;margin-bottom:8px">이 기기의 기록</h2>
-        <p class="sub" style="margin-bottom:10px">발송 이력은 드라이브의 <b>_meritz_history.json</b> 과 이 기기에 함께 저장됩니다.</p>
+        <p class="sub" style="margin-bottom:10px">발송 이력은 드라이브의 <b>_meritz_history.json</b> 과 이 기기에 함께 저장됩니다. <b>📱 기기 보관</b> PDF는 이 기기에만 있습니다.</p>
         <div class="row">
           <button type="button" class="btn line" id="btnSyncNow">🔄 동기화</button>
           <button type="button" class="btn ghost" id="btnDisconnect">연결 해제</button>
@@ -461,46 +501,35 @@
 <div class="sheet" id="sheetGuide">
   <div class="panel">
     <div class="phead">
-      <div class="tt"><strong>❓ 팀원 연결 가이드</strong><span>3단계 · 약 2분</span></div>
+      <div class="tt"><strong>❓ 팀원 연결 가이드</strong><span>3단계 · 약 1분</span></div>
       <button type="button" class="icon-btn" data-close="sheetGuide" title="닫기">✕</button>
     </div>
     <div class="pbody">
       <div class="card" style="margin-bottom:12px">
-        <p class="sub" style="margin:0">이 페이지는 <b>팀원 각자의 구글 드라이브</b>를 연결해 쓰는 앱입니다. 아래 순서대로 한 번만 해 두면, 내 드라이브의 <b>메리츠 가설동</b> 폴더에 올린 PDF가 자동으로 뜹니다.</p>
+        <p class="sub" style="margin:0">이 페이지는 <b>팀원 각자의 구글 드라이브</b>를 연결해 쓰는 앱입니다. Apps Script 배포 없이, 아래 3단계만 하면 됩니다.</p>
       </div>
       <div class="guided">
         <div class="step">
           <span class="n">1</span>
           <div class="tx">
-            <b>Apps Script 새 프로젝트에 붙여넣기</b><br>
-            <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com → 새 프로젝트</a> 를 열고, 아래 코드를 전부 붙여넣은 뒤 저장하세요.
-            <div class="row" style="margin-top:8px">
-              <button type="button" class="btn line sm" id="btnCopyCode" style="flex:1">📋 코드 복사</button>
-              <a class="btn ghost sm" href="meritz_apps_script.txt" download style="flex:1;text-decoration:none">⬇ 파일 받기</a>
-            </div>
-            <div class="codebox" id="codePreview">코드를 불러오는 중…</div>
+            <b>이 페이지 열기</b><br>
+            <span style="font-size:11.5px;color:#5d6b7d">https://preceo.github.io/insurance-claim-app/meritz.html</span><br>
+            휴대폰 브라우저로 열고, 나중에 다시 열기 쉽게 <b>즐겨찾기(북마크)</b>에 넣어 두세요.
           </div>
         </div>
         <div class="step">
           <span class="n">2</span>
           <div class="tx">
-            <b>웹 앱으로 배포</b><br>
-            [배포] → [새 배포] → 유형 <b>웹 앱</b><br>
-            · 다음 사용자로 실행: <b>나</b><br>
-            · 액세스 권한: <b>모든 사용자</b><br>
-            [배포] 후 나온 <b>…/exec</b> 주소를 복사하세요.<br>
-            <small style="color:#5d6b7d">처음이면 [고급] → [안전하지 않은 앱으로 이동] → [허용]</small>
+            <b>🔵 Google 계정으로 로그인 → 드라이브 허용</b><br>
+            화면의 큰 <b>Google 계정으로 로그인 (드라이브 연결)</b> 버튼을 누르고, 뜨는 창에서 <b>내 구글 계정 선택 → 허용</b>.
+            딱 한 번만 하면 됩니다. (보안을 위해 1시간마다 만료되면 <b>다시 로그인</b> 버튼이 나옵니다)
           </div>
         </div>
         <div class="step">
           <span class="n">3</span>
           <div class="tx">
-            <b>이 앱에 붙여넣기</b><br>
-            상단 <b>⚙️</b> → <b>Apps Script 웹앱 URL</b>에 붙여넣고 <b>저장</b>.<br>
-            그러면 내 드라이브에 <b>메리츠 가설동</b> 폴더가 (없으면 자동 생성) 연결됩니다.
-            <div class="row" style="margin-top:8px">
-              <button type="button" class="btn primary sm" id="btnGuideToSettings" style="flex:1">⚙️ 연결 화면 열기</button>
-            </div>
+            <b>내 드라이브 ‘메리츠 가설동’ 폴더에 PDF 올리기</b><br>
+            로그인하면 내 드라이브에 <b>메리츠 가설동</b> 폴더가 생깁니다(이미 있으면 그대로). 그 폴더에 가설동 PDF를 올리고 앱에서 <b>🔄</b> 를 누르면 목록에 뜨고 바로 보낼 수 있습니다.
           </div>
         </div>
       </div>
@@ -511,23 +540,25 @@
         <button type="button" class="btn line" id="btnCopyMsg">📋 안내 문구 복사</button>
       </div>
 
-      <div class="card" style="margin:12px 0">
+      <div class="card" style="margin:0 0 12px;padding:14px">
         <h2 style="font-size:13.5px;margin-bottom:8px">이렇게 쓰면 됩니다</h2>
         <ol style="margin:0;padding-left:18px;font-size:12.6px;line-height:1.7;color:#3b4a5d">
-          <li>가설동 PDF를 내 드라이브 <b>메리츠 가설동</b> 폴더에 올립니다.</li>
-          <li>앱 <b>📋 발송 대기</b>에 뜨면 <b>보내기</b> → <b>📤 모바일 팩스 공유</b>.</li>
-          <li>모바일팩스로 전송한 뒤 <b>✅ 발송 완료</b>를 누르면 완료 탭으로 옮겨집니다.</li>
+          <li>목록에서 PDF의 <b>📤 보내기</b> → <b>📤 모바일 팩스 공유</b>.</li>
+          <li>모바일팩스로 전송한 뒤 <b>✅ 발송 완료</b>를 누르면 <b>완료 · 3개월</b> 탭으로 옮겨집니다.</li>
           <li><b>90일</b> 뒤 완료 탭에서 <b>🔄 재발송 필요</b>로 다시 올라오면 같은 파일을 다시 보냅니다.</li>
+          <li>가족 합본(예: 5명 = 15장)은 <b>통째로</b> 보내거나, <b>3장씩(1인분씩)</b> 나눠 보낼 수 있습니다.</li>
+          <li><b>📄 PDF 파일 직접 선택</b>으로 고른 PDF는 <b>📱 기기 보관</b>으로 이 기기(브라우저)에 저장되어 드라이브 없이도 3개월 관리됩니다.</li>
         </ol>
-        <p class="hint">가족 합본(예: 5명 = 15장)은 <b>통째로</b> 보내거나, <b>3장씩(1인분씩)</b> 나눠 보낼 수 있습니다.</p>
       </div>
 
       <div class="faq card" style="margin-bottom:12px">
         <h2 style="font-size:13.5px;margin-bottom:6px">자주 막히는 곳</h2>
-        <details><summary>‘안전하지 않은 앱’ 경고가 떠요</summary><p>[고급] → [안전하지 않은 앱으로 이동] → [허용]을 누르면 됩니다. 내가 만든 스크립트라 정상입니다.</p></details>
-        <details><summary>목록이 비어 있어요</summary><p>① 액세스 권한이 <b>모든 사용자</b>인지, ② 코드를 고친 뒤 <b>새 버전으로 재배포</b>했는지 확인하세요. ③ 폴더에 PDF가 있는지도 봐 주세요.</p></details>
-        <details><summary>다른 기기에서도 이력이 보이나요?</summary><p>네. 발송 이력은 드라이브 폴더의 <b>_meritz_history.json</b> 에 저장되어 기기를 바꿔도 유지됩니다.</p></details>
-        <details><summary>이 주소를 다른 사람에게 알려줘도 되나요?</summary><p><b>팀 안에서만</b> 공유하세요. 주소를 아는 사람은 폴더의 PDF를 받아갈 수 있습니다.</p></details>
+        <details><summary>‘액세스 차단됨’ 화면이 떠요</summary><p>대표님(앱 소유자)이 Google Cloud Console → <b>OAuth 동의 화면 → 테스트 사용자</b>에 내 구글 주소를 추가해야 합니다. 대표님께 내 Gmail 주소를 보내 주세요.</p></details>
+        <details><summary>‘다시 로그인’ 버튼이 보여요</summary><p>보안을 위해 연결이 1시간마다 만료됩니다. 버튼을 한 번 누르면 바로 다시 연결됩니다. (보낸 이력·목록은 그대로)</p></details>
+        <details><summary>팝업이 안 떠요</summary><p>브라우저가 팝업을 막은 경우입니다. 주소창의 팝업 차단 안내를 풀고 버튼을 다시 눌러 주세요.</p></details>
+        <details><summary>드라이브 없이 쓰려면?</summary><p>로그인하지 않고 <b>📄 PDF 파일 직접 선택</b>으로 PDF를 고르세요. 이 기기(브라우저 IndexedDB)에 보관되고, 보내기·발송 완료·3개월 D-day가 똑같이 작동합니다. 단, 이 기기에서만 보입니다.</p></details>
+        <details><summary>다른 기기에서도 이력이 보이나요?</summary><p>네. 발송 이력은 드라이브 폴더의 <b>_meritz_history.json</b> 에 저장되어, 같은 구글 계정으로 로그인한 다른 기기에서도 유지됩니다.</p></details>
+        <details><summary>이 주소를 다른 사람에게 알려줘도 되나요?</summary><p><b>팀 안에서만</b> 공유하세요. 로그인한 사람은 자기 드라이브만 보이고, 남의 폴더는 보이지 않습니다.</p></details>
       </div>
 
       <button type="button" class="btn" data-close="sheetGuide">닫기</button>
@@ -555,6 +586,7 @@
 <div id="toast"></div>
 
 <script src="vendor/pdf-lib.min.js"></script>
-<script src="meritz.js?v=1.0.7"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="meritz.js?v=1.1.0"></script>
 </body>
 </html>
