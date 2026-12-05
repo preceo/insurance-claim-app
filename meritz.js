@@ -15,7 +15,7 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.3';
+  var VERSION = '1.0.4';
 
   var state = {
     url: '',
@@ -719,14 +719,14 @@
         el.innerHTML =
           '<span class="tick">' + (done ? '✓' : '') + '</span>' +
           '<span class="who">' + (i + 1) + '인분 <small>' + from + '–' + to + 'p (' + (to - from + 1) + '장)</small></span>' +
-          '<button type="button" class="btn eye" data-act="eye">👁</button>' +
-          '<button type="button" class="btn primary" data-act="seg">📤</button>';
+          '<button type="button" class="btn eye" data-act="eye">미리보기</button>' +
+          '<button type="button" class="btn primary" data-act="seg">보내기</button>';
         el.querySelector('[data-act="eye"]').addEventListener('click', function () { previewSegment(it, from - 1, to); });
         el.querySelector('[data-act="seg"]').addEventListener('click', function () { shareSegment(it, i, from, to); });
         box.appendChild(el);
       })(i);
     }
-    $('#sendHint').innerHTML = '필요한 <b>1인분(3장)</b>만 골라 보내세요. 5명 합본이면 5번 보내면 됩니다.';
+    $('#sendHint').innerHTML = '필요한 <b>1인분(3장)</b>만 골라 <b>보내기</b>를 누르세요. 5명 합본이면 5번 보내면 됩니다.';
   }
 
   async function shareWhole() {
