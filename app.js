@@ -1479,7 +1479,7 @@
   }
   function claimStatusOf(cl) { return normStatus(cl && cl.status); }
   function statusClass(v) { return STATUS_CLASS[normStatus(v)] || 'st-received'; }
-  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  function padNum(n) { return n < 10 ? '0' + n : String(n); }
   /* ISO 시각을 한국 시간 기준 'YYYY-MM-DD'로 (날짜 표시와 '이번 달' 필터가 어긋나지 않게) */
   function dayKey(iso) {
     const s = String(iso || '');
@@ -1487,10 +1487,10 @@
     const t = Date.parse(s);
     if (!isNaN(t)) {
       const d = new Date(t + 9 * 3600 * 1000);   // Asia/Seoul (UTC+9)
-      return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+      return d.getUTCFullYear() + '-' + padNum(d.getUTCMonth() + 1) + '-' + padNum(d.getUTCDate());
     }
     const m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
-    return m ? m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3])) : '';
+    return m ? m[1] + '-' + padNum(Number(m[2])) + '-' + padNum(Number(m[3])) : '';
   }
   function isThisMonth(iso) {
     const k = dayKey(iso);
