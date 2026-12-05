@@ -337,7 +337,10 @@
       };
     });
   }
-  function allFiles() { return (state.driveFiles || []).concat(localItems()); }
+  function allFiles() {
+    var locals = state.demo ? [] : localItems();   // 데모는 샘플만
+    return (state.driveFiles || []).concat(locals);
+  }
 
   async function addLocalPdf(file) {
     var buf = new Uint8Array(await file.arrayBuffer());
@@ -1693,8 +1696,8 @@
 
     render();
     updateGoogleCard();
-    reloadLocal().then(function () { render(); updateGoogleCard(); });
     if (state.demo) return;
+    reloadLocal().then(function () { render(); updateGoogleCard(); });
     if (state.conn === 'google') trySilentLogin();
     else if (state.conn === 'apps' && state.url) loadFiles({ silent: true });
   }
