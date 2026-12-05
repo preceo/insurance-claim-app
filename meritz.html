@@ -331,16 +331,20 @@
     padding:11px 14px;background:linear-gradient(#fff8e8,#fff0d4);border-bottom:1px solid #f0d7a4;
     color:#7a4b0a;font-size:12.5px;line-height:1.45
   }
-  .inapp-banner .inapp-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 190px}
+  .inapp-banner .inapp-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 240px}
   .inapp-banner strong{font-size:12.8px;font-weight:800;letter-spacing:-.2px}
   .inapp-banner .inapp-sub{font-size:12px;color:#8a5c17}
   .inapp-banner .inapp-btn{
     display:inline-flex;align-items:center;justify-content:center;gap:6px;
-    padding:9px 14px;border-radius:11px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800;
+    padding:10px 16px;border-radius:11px;background:#1a73e8;color:#fff;font-size:13.5px;font-weight:800;
     text-decoration:none;white-space:nowrap;box-shadow:0 2px 8px rgba(26,115,232,.25)
   }
   .inapp-banner .inapp-btn:active{background:#1558b0}
-  @media (max-width:359px){ .inapp-banner .inapp-btn{flex:1 1 100%} }
+  @media (max-width:430px){
+    .inapp-banner{gap:8px}
+    .inapp-banner .inapp-text{flex:1 1 100%}
+    .inapp-banner .inapp-btn{flex:1 1 100%}
+  }
 </style>
 </head>
 <body>
