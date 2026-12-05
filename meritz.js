@@ -334,27 +334,28 @@
 
   function demoDoc(pages) {
     var P = window.PDFLib;
-    var doc = P.PDFDocument.create();
-    return doc.embedFont(P.StandardFonts.Helvetica).then(function (font) {
-      return doc.embedFont(P.StandardFonts.HelveticaBold).then(function (bold) {
-        for (var i = 0; i < pages; i++) {
-          var page = doc.addPage([595, 842]);
-          var red = P.rgb(0.847, 0.106, 0.235);
-          page.drawRectangle({ x: 0, y: 762, width: 595, height: 80, color: red });
-          page.drawText('MERITZ Fire & Marine', { x: 42, y: 806, size: 20, font: bold, color: P.rgb(1, 1, 1) });
-          page.drawText('Consent to Collection and Use of Personal Information (DEMO)', { x: 42, y: 782, size: 10, font: font, color: P.rgb(1, 1, 1) });
-          page.drawText('Page ' + (i + 1) + ' / ' + pages, { x: 42, y: 720, size: 13, font: bold, color: P.rgb(0.1, 0.15, 0.22) });
-          page.drawText('Customer: KIM MINSU (demo data)', { x: 42, y: 695, size: 11, font: font, color: P.rgb(0.35, 0.42, 0.5) });
-          var y = 650;
-          for (var k = 0; k < 10; k++) {
-            page.drawText('1.' + (k + 1) + '  I agree to the collection and use of the items described above.  [  ] agree', {
-              x: 42, y: y, size: 10, font: font, color: P.rgb(0.2, 0.26, 0.34)
-            });
-            y -= 26;
+    return P.PDFDocument.create().then(function (doc) {
+      return doc.embedFont(P.StandardFonts.Helvetica).then(function (font) {
+        return doc.embedFont(P.StandardFonts.HelveticaBold).then(function (bold) {
+          for (var i = 0; i < pages; i++) {
+            var page = doc.addPage([595, 842]);
+            var red = P.rgb(0.847, 0.106, 0.235);
+            page.drawRectangle({ x: 0, y: 762, width: 595, height: 80, color: red });
+            page.drawText('MERITZ Fire & Marine', { x: 42, y: 806, size: 20, font: bold, color: P.rgb(1, 1, 1) });
+            page.drawText('Consent to Collection and Use of Personal Information (DEMO)', { x: 42, y: 782, size: 10, font: font, color: P.rgb(1, 1, 1) });
+            page.drawText('Page ' + (i + 1) + ' / ' + pages, { x: 42, y: 720, size: 13, font: bold, color: P.rgb(0.1, 0.15, 0.22) });
+            page.drawText('Customer: KIM MINSU (demo data)', { x: 42, y: 695, size: 11, font: font, color: P.rgb(0.35, 0.42, 0.5) });
+            var y = 650;
+            for (var k = 0; k < 10; k++) {
+              page.drawText('1.' + (k + 1) + '  I agree to the collection and use of the items described above.  [  ] agree', {
+                x: 42, y: y, size: 10, font: font, color: P.rgb(0.2, 0.26, 0.34)
+              });
+              y -= 26;
+            }
+            page.drawText('FAX 0505-000-0000 (demo)', { x: 42, y: 60, size: 10, font: font, color: P.rgb(0.55, 0.6, 0.68) });
           }
-          page.drawText('FAX 0505-000-0000 (demo)', { x: 42, y: 60, size: 10, font: font, color: P.rgb(0.55, 0.6, 0.68) });
-        }
-        return doc.save().then(function (bytes) { return bytes; });
+          return doc.save();
+        });
       });
     });
   }
