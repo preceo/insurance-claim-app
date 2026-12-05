@@ -1,5 +1,5 @@
 /*************************************************************
- * 클레임메이트 · 구글 시트 중계 스크립트 (v1.5.0)  — 저장소 공용판
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.6.0)  — 저장소 공용판
  * 시트: 「클레임메이트 고객·청구 관리」
  *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
@@ -7,6 +7,7 @@
  *  · GET  ?action=customers  → 고객정보 목록
  *  · GET  ?action=history    → 청구이력 최근 목록 (limit)
  *  · POST {action:'saveClaim'} → 고객정보 추가/갱신 + 청구이력 1행 추가
+ *  · GET/POST {action:'updateClaimStatus'} → 청구이력 1행의 진행상태·진행메모 수정 (v1.6.0)
  *
  *  설치 (팀원 공통 · 약 2분)
  *   1) 구글 드라이브에서 새 스프레드시트를 만들고 이름을
@@ -27,11 +28,12 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.5.0';
+var VERSION = '1.6.0';
 
 var HEADERS = {
   '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일'],
-  '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각']
+  '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각',
+               '진행상태', '진행메모']
 };
 // 글자로 보관해야 하는 열 (앞자리 0 보존)
 var TEXT_COLS = {
@@ -74,8 +76,26 @@ function getSheet_(name) {
     sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]);
     styleHeader_(sh, HEADERS[name].length);
   }
+  ensureHeaderCols_(sh, name); // 뒤에 늘어난 열(진행상태·진행메모)은 기존 시트에도 붙인다
   applyTextCols_(sh, name);   // 주민번호·전화·계좌 열은 항상 '텍스트' 서식
   return sh;
+}
+
+/* 이미 만들어 둔 시트에 새 열 머리글만 덧붙인다 (기존 데이터는 그대로) */
+function ensureHeaderCols_(sh, name) {
+  var headers = HEADERS[name] || [];
+  if (!headers.length) return;
+  var lastCol = Math.max(sh.getLastColumn(), 1);
+  var row = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return String(v).trim(); });
+  var added = false;
+  headers.forEach(function (h) {
+    if (row.indexOf(h) < 0) {
+      row.push(h);
+      sh.getRange(1, row.length, 1, 1).setValue(h);
+      added = true;
+    }
+  });
+  if (added) styleHeader_(sh, row.length);
 }
 
 function styleHeader_(sh, cols) {
@@ -252,7 +272,9 @@ function addHistory_(c, b, dates, customerRrn) {
     str_(b.hospital),
     str_(b.diagnosis),
     str_(b.memo),
-    dates.stamp
+    dates.stamp,
+    str_(b.status) || '접수완료',
+    str_(b.statusMemo)
   ];
   sh.appendRow(row);
   var newRow = sh.getLastRow();
@@ -275,7 +297,9 @@ function listHistory_(limit) {
       hospital: str_(o['병원명']),
       diagnosis: str_(o['진단명']),
       memo: str_(o['메모']),
-      savedAt: str_(o['등록시각'])
+      savedAt: str_(o['등록시각']),
+      status: str_(o['진행상태']),
+      statusMemo: str_(o['진행메모'])
     };
   });
   rows.reverse();                       // 최신이 위로
@@ -312,11 +336,22 @@ function doGet(e) {
           action: 'saveClaim', name: p.name, rrn: p.rrn, phone: p.phone,
           address: p.address, job: p.job, bank: p.bank, account: p.account,
           memo: p.memo, insurers: p.insurers, treatType: p.treatType,
-          accidentDate: p.accidentDate, hospital: p.hospital, diagnosis: p.diagnosis
+          accidentDate: p.accidentDate, hospital: p.hospital, diagnosis: p.diagnosis,
+          status: p.status, statusMemo: p.statusMemo
         };
         return json_(saveClaim_(bodyG), callback);
       } finally {
         try { lockG.releaseLock(); } catch (x) {}
+      }
+    }
+    if (action === 'updateClaimStatus') {
+      // 진행상태·진행메모 변경 (v1.6.0) — 웹·미니앱 모두 GET(JSONP) 경로로 부른다
+      var lockS = LockService.getScriptLock();
+      try {
+        lockS.waitLock(20000);
+        return json_(updateClaimStatus_(p), callback);
+      } finally {
+        try { lockS.releaseLock(); } catch (x) {}
       }
     }
     return json_({ ok: false, error: '알 수 없는 요청: ' + action }, callback);
@@ -334,6 +369,7 @@ function doPost(e) {
     var action = body.action || '';
 
     if (action === 'saveClaim') return json_(saveClaim_(body));
+    if (action === 'updateClaimStatus') return json_(updateClaimStatus_(body));
     if (action === 'saveCustomer') {
       var dates0 = nowDates_();
       var c0 = { name: body.name, rrn: body.rrn, phone: body.phone, address: body.address,
@@ -373,6 +409,68 @@ function saveClaim_(b) {
   };
 }
 
+/* ---------------- 진행상태 · 진행메모 (v1.6.0) ---------------- */
+var CLAIM_STATUSES = ['접수완료', '심사중', '서류보완', '지급완료'];
+
+/* 청구이력 1행의 진행상태·진행메모를 바꾼다.
+   행 번호를 알면 그 행, 모르면 등록시각 → 이름·보험사·접수일자 순으로 찾는다. */
+function updateClaimStatus_(b) {
+  var status = str_(b.status);
+  if (CLAIM_STATUSES.indexOf(status) < 0) {
+    return { ok: false, error: '진행상태 값이 올바르지 않습니다: ' + status };
+  }
+  var memo = str_(b.memo);
+  var sh = getSheet_(T_HISTORY);
+  var H = HEADERS[T_HISTORY];
+  var map = headerMap_(sh, H);
+  if (map['진행상태'] < 0 || map['진행메모'] < 0) {
+    return { ok: false, error: '청구이력 탭에 진행상태·진행메모 열이 없습니다.' };
+  }
+  var last = sh.getLastRow();
+  if (last < 2) return { ok: true, updated: false, row: 0 };
+
+  var width = Math.max(sh.getLastColumn(), H.length);
+  var rows = sh.getRange(2, 1, last - 1, width).getValues();
+  var ix = {
+    name: map['이름'], ins: map['보험사'], day: map['접수일자'],
+    stamp: map['등록시각'], st: map['진행상태']
+  };
+  function cell(r, i) { return (i >= 0 && i < r.length) ? str_(r[i]) : ''; }
+
+  var wantRow = Number(b.row) || 0;
+  var wantStamp = str_(b.stamp || '');
+  var name = str_(b.name);
+  var insurer = str_(b.insurer);
+  var day = str_(b.day).replace(/[.\/]/g, '-');
+  var target = 0;
+
+  if (wantRow >= 2 && wantRow <= last) target = wantRow;
+  if (!target && wantStamp) {
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (cell(rows[i], ix.stamp) !== wantStamp) continue;
+      if (name && cell(rows[i], ix.name) !== name) continue;
+      target = i + 2; break;
+    }
+  }
+  if (!target && name) {
+    // 예전 기록(행 번호·등록시각 모름): 같은 날 같은 보험사 행 중 상태가 비어 있는 마지막 행
+    for (var j = rows.length - 1; j >= 0; j--) {
+      var r = rows[j];
+      if (cell(r, ix.name) !== name) continue;
+      if (insurer && cell(r, ix.ins).indexOf(insurer) < 0) continue;
+      var d = cell(r, ix.day).replace(/[.\/]/g, '-');
+      if (day && d && d !== day) continue;
+      if (cell(r, ix.st)) continue;
+      target = j + 2; break;
+    }
+  }
+  if (!target) return { ok: true, updated: false, row: 0, error: '해당 청구이력 행을 찾지 못했습니다.' };
+
+  sh.getRange(target, map['진행상태'] + 1, 1, 1).setValue(status);
+  sh.getRange(target, map['진행메모'] + 1, 1, 1).setValue(memo);
+  return { ok: true, updated: true, row: target, status: status, memo: memo };
+}
+
 /* ---------------- 시트 꾸미기 (한 번만 실행) ---------------- */
 function setup() {
   var c = getSheet_(T_CUSTOMERS);
@@ -385,5 +483,7 @@ function setup() {
   h.setColumnWidths(1, 10, 120);
   h.setColumnWidth(4, 160);
   h.setColumnWidth(7, 200);
+  h.setColumnWidth(11, 110);
+  h.setColumnWidth(12, 240);
   ss_().toast('클레임메이트 시트 준비 완료');
 }

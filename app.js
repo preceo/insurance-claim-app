@@ -10,6 +10,8 @@
    - v1.7.2: 피클 미니앱 대응 — 브라우저 기본 확인창 대신 앱 내 확인창, 시트 연결을 api/sheet 중계로, 양식 PDF 내장본, 하단 안전 영역 여백
    - v1.8.0: 계약자·수익자 분리 입력(2단계) · 직전 계약자 자동 추천 · 계약자 서명(4단계 2명분) · 계약자/피보험자/수익자 필드 분리 기입
    - v1.8.1: 메리츠화재 1p 예금주 주민번호·피보험자와의 관계 기입 · 하단 성명·서명 칸 중앙 정렬
+   - v1.8.3: 청구이력 개별 삭제(🗑) · 이 기기 기록 비우기
+   - v1.9.0: 청구이력 진행상태 대시보드(이번 달·상태별 건수 칩) · 통합 검색 · 카드별 상태 변경·진행 메모
    ============================================================ */
 (function () {
   'use strict';
@@ -21,7 +23,12 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.8.3';
+  const APP_VERSION = '1.9.0';
+  // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
+  const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
+  const STATUS_CLASS = {
+    '접수완료': 'st-received', '심사중': 'st-review', '서류보완': 'st-hold', '지급완료': 'st-done'
+  };
   const RECENT_LIMIT = 8;      // 검색어가 없을 때 보여줄 최근 청구 고객 수
   const SEARCH_LIMIT = 30;     // 검색 결과 최대 렌더링 수
 
@@ -61,7 +68,7 @@
     contractorFor: null,    // 지금 계약자 입력이 묶인 피보험자 id
     consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
     claimLog: [],          // 발행한 청구 이력(localStorage)
-    hist: { open: false, customerId: null, q: '' },
+    hist: { open: false, customerId: null, q: '', status: '', period: 'all' },   // status·period: v1.9.0 대시보드 필터
     histHidden: [],        // 시트에서 온 이력 중 화면에서 감춘 id (v1.8.3)
     lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
     sheet: {               // 구글 시트에서 불러온 데이터
@@ -189,6 +196,8 @@
         const raw = localStorage.getItem(LS_CLAIMS);
         state.claimLog = raw ? JSON.parse(raw) : [];
         if (!Array.isArray(state.claimLog)) state.claimLog = [];
+        // v1.9.0 이전 기록은 상태가 '발행완료'라서 4단계 상태로 맞춰 읽는다
+        state.claimLog.forEach((c) => { if (c) c.status = normStatus(c.status); });
       } catch (e) { state.claimLog = []; }
     },
     saveClaims() {
@@ -319,7 +328,15 @@
         action: 'saveClaim', name: b.name, rrn: b.rrn, phone: b.phone,
         address: b.address, job: b.job, bank: b.bank, account: b.account,
         memo: b.memo, insurers: (b.insurers || []).join(','), treatType: b.treatType,
-        accidentDate: b.accidentDate, hospital: b.hospital, diagnosis: b.diagnosis
+        accidentDate: b.accidentDate, hospital: b.hospital, diagnosis: b.diagnosis,
+        status: b.status, statusMemo: b.statusMemo
+      });
+    },
+    // 진행상태·진행메모를 시트 청구이력 행에 반영 (v1.9.0 · GET 한 가지 경로로 통일)
+    async updateClaimStatus(b) {
+      return this.jsonp({
+        action: 'updateClaimStatus', at: b.at, day: b.day, stamp: b.stamp, row: b.row,
+        name: b.name, insurer: b.insurer, status: b.status, memo: b.memo
       });
     }
   };
@@ -488,11 +505,13 @@
         item.innerHTML =
           '<div class="hist-top"><strong>' + esc(h.date || '—') + '</strong>' +
             '<span class="hist-ins">' + esc(h.insurer || '보험사 미상') + '</span>' +
+            (h.status ? '<span class="cust-st ' + statusClass(h.status) + '">' + esc(normStatus(h.status)) + '</span>' : '') +
             (h.treatType ? '<span class="hist-badge">' + esc(h.treatType) + '</span>' : '') + '</div>' +
           '<div class="hist-diag">' + esc(h.name || '고객 미상') + (h.diagnosis ? ' · ' + esc(h.diagnosis) : '') + '</div>' +
           '<div class="hist-meta">사고일 ' + esc(h.accidentDate || '—') +
             (h.hospital ? ' · ' + esc(h.hospital) : '') +
-            (h.savedAt ? ' · ' + esc(h.savedAt) : '') + '</div>';
+            (h.savedAt ? ' · ' + esc(h.savedAt) : '') +
+            (h.statusMemo ? '<br>💬 ' + esc(h.statusMemo) : '') + '</div>';
         box.appendChild(item);
       });
       return;
@@ -768,7 +787,10 @@
       treatType: deriveTreatType(),
       accidentDate: $('#fAccidentDate').value || '',
       hospital: ($('#fHospital').value || '').trim(),
-      diagnosis: ($('#fDiagnosis').value || '').trim()
+      diagnosis: ($('#fDiagnosis').value || '').trim(),
+      // v1.9.0: 청구이력 진행상태·진행메모도 함께 보낸다 (예전 Apps Script는 이 두 값을 무시하고 그대로 기록)
+      status: rec ? claimStatusOf(rec) : '접수완료',
+      statusMemo: rec ? (rec.progressMemo || '') : ''
     };
     if (note) note.textContent = '☁️ 구글 시트에 저장하는 중…';
     try {
@@ -782,7 +804,14 @@
         res = await api.saveClaimGet(payload);
       }
       if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
-      if (rec) { rec.sheetSaved = true; store.saveClaims(); }
+      if (rec) {
+        rec.sheetSaved = true;
+        // 나중에 진행상태·메모를 이 행에 바로 반영할 수 있게 행 번호와 등록시각을 기억한다
+        if (res.history && res.history.row) rec.sheetRow = res.history.row;
+        if (res.at) rec.sheetStamp = res.at;
+        rec.sheetStatusPending = false;
+        store.saveClaims();
+      }
       const created = res.customer && res.customer.status === 'created';
       if (note) note.textContent = '✅ 시트에 기록했습니다 · ' + ((tpl.shortName || tpl.insurer) ? (tpl.shortName || tpl.insurer) + ' · ' : '') + (created ? '고객정보 새로 추가' : '고객정보 갱신') + ' · 청구이력 1건 추가';
       toast('구글 시트에 기록했습니다.' + ((tpl.shortName || tpl.insurer) ? ' (' + (tpl.shortName || tpl.insurer) + ')' : ''), 2400);
@@ -1102,7 +1131,8 @@
         '</div>' +
         '<div class="cust-meta">' + esc([c.phone, c.company].filter(Boolean).join(' · ') || '—') + '</div>' +
         (last ? '<div class="cust-last">최근 청구 ' + esc(fmtDay(last.at)) + ' · ' + esc(last.insurer || '') +
-          (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '') + '</div>' : '') +
+          (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '') +
+          '<span class="cust-st ' + statusClass(last.status) + '">' + esc(claimStatusOf(last)) + '</span></div>' : '') +
         '<div class="cust-actions">' +
           '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
             (c.id === state.selectedId ? '선택 완료' : '이 고객으로 청구') + '</button>' +
@@ -1442,11 +1472,49 @@
   function sortedClaims() {
     return state.claimLog.slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
   }
-  function fmtDay(iso) {
+  /* 청구 진행상태 — 모르는 값('발행완료'·빈 값)은 '접수완료'로 읽는다 (v1.9.0) */
+  function normStatus(v) {
+    const s = String(v || '').trim();
+    return CLAIM_STATUS.indexOf(s) >= 0 ? s : '접수완료';
+  }
+  function claimStatusOf(cl) { return normStatus(cl && cl.status); }
+  function statusClass(v) { return STATUS_CLASS[normStatus(v)] || 'st-received'; }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  /* ISO 시각을 한국 시간 기준 'YYYY-MM-DD'로 (날짜 표시와 '이번 달' 필터가 어긋나지 않게) */
+  function dayKey(iso) {
     const s = String(iso || '');
-    if (!s) return '—';
-    const d = s.slice(0, 10);
-    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.replace(/-/g, '.') : d;
+    if (!s) return '';
+    const t = Date.parse(s);
+    if (!isNaN(t)) {
+      const d = new Date(t + 9 * 3600 * 1000);   // Asia/Seoul (UTC+9)
+      return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+    }
+    const m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+    return m ? m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3])) : '';
+  }
+  function isThisMonth(iso) {
+    const k = dayKey(iso);
+    return !!k && k.slice(0, 7) === dayKey(new Date().toISOString()).slice(0, 7);
+  }
+  function fmtDay(iso) {
+    const k = dayKey(iso);
+    return k ? k.replace(/-/g, '.') : '—';
+  }
+  /* 통합 검색 — 고객명·계약자·보험사·진단명·사고내용·병원·진행 메모·연락처 */
+  function claimMatches(cl, q) {
+    const ql = q.toLowerCase();
+    const hay = [
+      cl.customerName, cl.contractorName, cl.insurer, cl.diagnosis, cl.detail,
+      cl.hospital, cl.place, cl.progressMemo, cl.treatType, cl.accidentType,
+      claimCoverageText(cl), claimKindText(cl), cl.fileName
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (hay.indexOf(ql) >= 0) return true;
+    const qd = digitsOnly(q);
+    if (qd.length >= 2) {
+      const c = state.customers.find((x) => x.id === cl.customerId);
+      if (c && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
+    }
+    return false;
   }
   function latestClaimOf(customerId) {
     return sortedClaims().find((c) => c.customerId === customerId) || null;
@@ -1528,7 +1596,10 @@
       pageCount: out.pages,
       pdfSize: out.bytes,
       url: '',
-      status: '발행완료',
+      status: '접수완료',          // v1.9.0: 발행하면 '접수완료'에서 시작
+      statusAt: new Date().toISOString(),
+      progressMemo: '',
+      sheetStatusPending: false,
       source: 'local'
     };
     state.lastClaimId = rec.id;
@@ -1540,53 +1611,99 @@
   function openHistory(customerId) {
     state.hist.customerId = customerId || null;
     state.hist.q = '';
+    state.hist.status = '';
     state.hist.open = true;
     const inp = $('#histSearch');
     if (inp) inp.value = '';
     $('#historyModal').classList.remove('hidden');
     renderHistory();
+    syncPendingClaimStatus();   // 지난번에 시트로 못 보낸 상태·메모가 있으면 조용히 다시 시도
   }
   function closeHistory() {
     state.hist.open = false;
     $('#historyModal').classList.add('hidden');
   }
 
+  /* 진행상태 대시보드 — 목록과 같은 기준(고객·숨김)을 쓴다 */
+  function historyBase() {
+    let list = sortedClaims();
+    if (state.histHidden.length) list = list.filter((cl) => state.histHidden.indexOf(cl.id) < 0);
+    const cust = state.hist.customerId
+      ? state.customers.find((c) => c.id === state.hist.customerId) : null;
+    if (cust) list = list.filter((cl) => cl.customerId === cust.id);
+    return { list: list, cust: cust };
+  }
+
+  function renderHistoryDash(base) {
+    // 머리 숫자는 기간 필터와 상관없이 항상 '이번 달' 기준
+    const month = base.list.filter((cl) => isThisMonth(cl.at));
+    const monthDone = month.filter((cl) => claimStatusOf(cl) === '지급완료').length;
+    const total = $('#histMonthTotal');
+    if (total) total.textContent = String(month.length);
+    const sub = $('#histMonthSub');
+    if (sub) {
+      sub.textContent = month.length
+        ? '지급완료 ' + monthDone + ' · 진행 중 ' + (month.length - monthDone)
+        : '이번 달 청구 없음';
+    }
+    $$('#histPeriod [data-period]').forEach((b) => {
+      b.classList.toggle('on', (b.dataset.period || 'all') === state.hist.period);
+    });
+
+    const scoped = state.hist.period === 'month'
+      ? base.list.filter((cl) => isThisMonth(cl.at))
+      : base.list;
+    const counts = { '': scoped.length };
+    CLAIM_STATUS.forEach((s) => { counts[s] = 0; });
+    scoped.forEach((cl) => { const s = claimStatusOf(cl); counts[s] = (counts[s] || 0) + 1; });
+
+    const out = ['<button type="button" class="hist-chip all' + (state.hist.status === '' ? ' is-on' : '') +
+      '" data-chip="">전체<b>' + counts[''] + '</b></button>'];
+    CLAIM_STATUS.forEach((s) => {
+      out.push('<button type="button" class="hist-chip ' + STATUS_CLASS[s] +
+        (state.hist.status === s ? ' is-on' : '') + '" data-chip="' + s + '">' + s +
+        '<b>' + (counts[s] || 0) + '</b></button>');
+    });
+    const chips = $('#histStatusChips');
+    if (chips) chips.innerHTML = out.join('');
+    return scoped;
+  }
+
   function renderHistory() {
     const box = $('#historyList');
     if (!box) return;
-    const cust = state.hist.customerId
-      ? state.customers.find((c) => c.id === state.hist.customerId) : null;
+    const base = historyBase();
+    const cust = base.cust;
     const bar = $('#histCustomerBar');
-    let list = sortedClaims();
-    if (state.histHidden.length) list = list.filter((cl) => state.histHidden.indexOf(cl.id) < 0);
 
     if (cust) {
       bar.classList.remove('hidden');
       $('#histCustomerName').textContent = cust.name + ' · ' + (cust.phone || '연락처 없음');
-      list = list.filter((cl) => cl.customerId === cust.id);
     } else {
       bar.classList.add('hidden');
     }
 
+    const scoped = renderHistoryDash(base);
+
     const q = (state.hist.q || '').trim();
-    if (q) {
-      const ql = q.toLowerCase();
-      const qd = digitsOnly(q);
-      list = list.filter((cl) => {
-        if (String(cl.customerName || '').toLowerCase().indexOf(ql) >= 0) return true;
-        if (qd) {
-          const c = state.customers.find((x) => x.id === cl.customerId);
-          if (c && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
-        }
-        return false;
-      });
-    }
+    let list = scoped;
+    if (state.hist.status) list = list.filter((cl) => claimStatusOf(cl) === state.hist.status);
+    if (q) list = list.filter((cl) => claimMatches(cl, q));
 
     const count = $('#histCount');
     if (count) {
-      count.textContent = (q || cust)
-        ? '청구 이력 ' + list.length + '건'
-        : '최근 청구 이력 ' + list.length + '건 · 총 고객 ' + state.customers.length + '명';
+      if (q) {
+        count.textContent = '검색 결과 ' + list.length + '건';
+      } else if (state.hist.status || state.hist.period === 'month') {
+        count.textContent = [
+          state.hist.period === 'month' ? '이번 달' : '',
+          state.hist.status || ''
+        ].filter(Boolean).join(' · ') + ' 청구 ' + list.length + '건';
+      } else if (cust) {
+        count.textContent = '청구 이력 ' + list.length + '건';
+      } else {
+        count.textContent = '최근 청구 이력 ' + list.length + '건 · 총 고객 ' + state.customers.length + '명';
+      }
     }
     // '이 기기 기록 비우기' — 이 기기에 저장된 이력이 없으면 감춘다
     const clearBtn = $('#histClearLocal');
@@ -1598,19 +1715,29 @@
 
     box.innerHTML = '';
     if (!list.length) {
-      box.innerHTML = '<div class="empty-state">' + (state.claimLog.length
-        ? '해당 조건의 청구 이력이 없습니다.'
-        : '아직 청구 이력이 없습니다.<br>청구서를 발행하면 자동으로 쌓입니다.') + '</div>';
+      const msg = !state.claimLog.length
+        ? '아직 청구 이력이 없습니다.<br>청구서를 발행하면 자동으로 쌓입니다.'
+        : (q ? '검색 결과가 없습니다.<br>고객명 · 보험사 · 진단명 · 메모로 다시 찾아보세요.'
+          : (state.hist.status
+            ? '‘' + esc(state.hist.status) + '’ 상태의 청구가 없습니다.'
+            : '해당 조건의 청구 이력이 없습니다.'));
+      box.innerHTML = '<div class="empty-state">' + msg + '</div>';
       return;
     }
     list.slice(0, 100).forEach((cl) => {
       const item = document.createElement('div');
-      item.className = 'hist-item';
+      const st = claimStatusOf(cl);
+      item.className = 'hist-item ' + STATUS_CLASS[st];
       const cov = claimCoverageText(cl);
       const kind = claimKindText(cl);
       const link = cl.url
         ? '<a class="btn btn-sm btn-ghost" href="' + esc(cl.url) + '" target="_blank" rel="noopener">PDF 열기</a>'
         : '<span class="hist-nolink">PDF 링크 없음</span>';
+      const pills = CLAIM_STATUS.map((s) =>
+        '<button type="button" class="st-pill ' + STATUS_CLASS[s] + (s === st ? ' is-on' : '') +
+        '" data-act="status" data-id="' + esc(cl.id) + '" data-status="' + s + '"' +
+        ' aria-pressed="' + (s === st ? 'true' : 'false') + '">' + s + '</button>'
+      ).join('');
       item.innerHTML =
         '<div class="hist-top">' +
           '<strong>' + esc(fmtDay(cl.at)) + '</strong>' +
@@ -1620,7 +1747,8 @@
           '<button class="hist-del" data-act="del" data-id="' + esc(cl.id) +
             '" title="이 청구 이력 삭제" aria-label="이 청구 이력 삭제">🗑</button>' +
         '</div>' +
-        '<div class="hist-cust">' + esc(cl.customerName || '고객 미상') + '</div>' +
+        '<div class="hist-cust">' + esc(cl.customerName || '고객 미상') +
+          (cl.contractorName ? ' · 계약자 ' + esc(cl.contractorName) : '') + '</div>' +
         '<div class="hist-diag">' + esc(cl.diagnosis || '진단명 없음') + '</div>' +
         '<div class="hist-meta">' +
           '사고일 ' + esc(fmtDay(cl.accidentDate)) +
@@ -1628,17 +1756,132 @@
           (cl.hospital ? ' · ' + esc(cl.hospital) : '') +
           (cl.pageCount ? ' · ' + esc(String(cl.pageCount)) + 'p' : '') +
         '</div>' +
+        '<div class="hist-status" role="group" aria-label="진행상태">' + pills + '</div>' +
+        '<div class="hist-memo-row">' +
+          '<span class="hist-memo-ico" aria-hidden="true">💬</span>' +
+          '<input type="text" class="hist-memo-input" data-id="' + esc(cl.id) + '" maxlength="120"' +
+            ' value="' + esc(cl.progressMemo || '') + '"' +
+            ' placeholder="진행 메모 — 예: 추가 진단서 요청함, 12/8 입금 확인" autocomplete="off" />' +
+        '</div>' +
         '<div class="hist-actions">' + link +
           '<button class="btn btn-sm btn-primary" data-act="reclaim" data-id="' + esc(cl.id) + '">이 내용으로 재청구</button>' +
         '</div>';
       item.addEventListener('click', (ev) => {
         const delBtn = ev.target.closest('[data-act="del"]');
         if (delBtn) { ev.stopPropagation(); deleteClaim(delBtn.dataset.id); return; }
+        const stBtn = ev.target.closest('[data-act="status"]');
+        if (stBtn) { ev.stopPropagation(); setClaimStatus(stBtn.dataset.id, stBtn.dataset.status); return; }
         const btn = ev.target.closest('[data-act="reclaim"]');
         if (btn) reclaim(btn.dataset.id);
       });
+      const memoInp = item.querySelector('.hist-memo-input');
+      if (memoInp) {
+        let timer = null;
+        memoInp.addEventListener('input', () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => { saveClaimMemo(memoInp.dataset.id, memoInp.value); }, 600);
+        });
+        memoInp.addEventListener('change', () => {
+          clearTimeout(timer);
+          saveClaimMemo(memoInp.dataset.id, memoInp.value);
+        });
+        memoInp.addEventListener('blur', () => {
+          clearTimeout(timer);
+          saveClaimMemo(memoInp.dataset.id, memoInp.value);
+        });
+        memoInp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') { ev.preventDefault(); memoInp.blur(); }
+        });
+      }
       box.appendChild(item);
     });
+  }
+
+  /* 진행상태 변경 — 한 번 누르면 그 자리에서 저장하고 요약 숫자도 다시 센다 (v1.9.0) */
+  function setClaimStatus(id, status) {
+    const rec = state.claimLog.find((c) => c.id === id);
+    if (!rec) return;
+    const next = normStatus(status);
+    const prev = claimStatusOf(rec);
+    if (prev === next) return;
+    rec.status = next;
+    rec.statusAt = new Date().toISOString();
+    store.saveClaims();
+    pushClaimStatusToSheet(rec);
+    renderHistory();
+    renderCustomers();   // 고객 카드의 최근 청구 상태도 맞춘다
+    toast('진행상태를 ‘' + next + '’(으)로 바꿨습니다.', 1800);
+  }
+
+  /* 진행 메모 — 입력하는 동안은 화면만 고치고, 멈추면 저장한다 (v1.9.0) */
+  function saveClaimMemo(id, value) {
+    const rec = state.claimLog.find((c) => c.id === id);
+    if (!rec) return;
+    const v = String(value || '').trim();
+    if ((rec.progressMemo || '') === v) return;
+    rec.progressMemo = v;
+    rec.memoAt = new Date().toISOString();
+    store.saveClaims();
+    pushClaimStatusToSheet(rec);
+  }
+
+  /* 상태·메모를 구글 시트 청구이력 행에도 반영한다.
+     · 시트가 연결돼 있고 그 청구가 이미 시트에 기록된 경우에만 시도
+     · 예전 Apps Script(진행상태 열·updateClaimStatus 없음)면 에러 없이 조용히 로컬만 유지 */
+  let statusSyncUnsupported = false;
+  async function pushClaimStatusToSheet(rec) {
+    if (!rec || !sheetConnected() || rec.source === 'sheet') return false;
+    if (!rec.sheetSaved) return false;           // 아직 시트에 없는 청구는 발행 때 함께 기록된다
+    if (statusSyncUnsupported) { rec.sheetStatusPending = true; return false; }
+    const payload = {
+      at: rec.at || '',
+      day: dayKey(rec.at),
+      stamp: rec.sheetStamp || '',
+      row: rec.sheetRow || 0,
+      name: rec.customerName || '',
+      insurer: rec.insurer || '',
+      status: claimStatusOf(rec),
+      memo: rec.progressMemo || ''
+    };
+    try {
+      const res = await api.updateClaimStatus(payload);
+      if (res && res.ok) {
+        if (res.row) rec.sheetRow = res.row;
+        if (res.updated === false && res.error) {
+          rec.sheetStatusPending = true;
+        } else {
+          rec.sheetStatusPending = false;
+        }
+        store.saveClaims();
+        return true;
+      }
+      const msg = String((res && res.error) || '');
+      if (/알 수 없는 요청|Unknown action|is not defined/i.test(msg)) statusSyncUnsupported = true;
+      rec.sheetStatusPending = true;
+      store.saveClaims();
+      return false;
+    } catch (e) {
+      rec.sheetStatusPending = true;
+      store.saveClaims();
+      return false;
+    }
+  }
+
+  /* 이전에 시트에 못 올린 상태·메모가 있으면 이력창을 열 때 한 번씩 다시 시도한다 */
+  let statusSyncBusy = false;
+  async function syncPendingClaimStatus() {
+    if (statusSyncBusy || statusSyncUnsupported || !sheetConnected()) return;
+    const pend = state.claimLog.filter((c) => c.sheetStatusPending && c.sheetSaved).slice(0, 3);
+    if (!pend.length) return;
+    statusSyncBusy = true;
+    try {
+      for (let i = 0; i < pend.length; i++) {
+        if (statusSyncUnsupported) break;
+        await pushClaimStatusToSheet(pend[i]);
+      }
+    } finally {
+      statusSyncBusy = false;
+    }
   }
 
   /* ---------------- 청구 이력 삭제 · 비우기 (v1.8.3) ----------------
@@ -3298,6 +3541,20 @@
     $('#histClose').addEventListener('click', closeHistory);
     $('#histSearch').addEventListener('input', (e) => {
       state.hist.q = e.target.value || '';
+      renderHistory();
+    });
+    const histPeriod = $('#histPeriod');
+    if (histPeriod) histPeriod.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-period]');
+      if (!btn) return;
+      state.hist.period = btn.dataset.period === 'month' ? 'month' : 'all';
+      renderHistory();
+    });
+    const histChips = $('#histStatusChips');
+    if (histChips) histChips.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-chip]');
+      if (!btn) return;
+      state.hist.status = btn.dataset.chip || '';
       renderHistory();
     });
     $('#histAllBtn').addEventListener('click', () => {

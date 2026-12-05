@@ -206,6 +206,93 @@ html, body {
 .hist-actions .btn { flex: 1; }
 .hist-nolink { flex: 1; font-size: 11px; color: #9aa8b8; }
 
+/* ===== 청구이력 진행상태 대시보드 (v1.9.0) ===== */
+.hist-dash {
+  margin: 2px 0 12px; padding: 12px 12px 11px;
+  border: 1.5px solid #dbe4ee; border-radius: 14px;
+  background: linear-gradient(180deg, #f7fafd, #ffffff);
+}
+.hist-dash-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hist-month { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.hist-month-label { font-size: 12px; font-weight: 700; color: #55657a; }
+.hist-month b { font-size: 22px; line-height: 1; color: var(--navy); font-variant-numeric: tabular-nums; }
+.hist-month em { font-size: 11.5px; font-style: normal; color: #6b7a8c; margin-right: 4px; }
+.hist-month-sub { flex-basis: 100%; font-size: 11px; color: var(--muted); }
+.seg-toggle { display: flex; flex: 0 0 auto; padding: 2px; border-radius: 9px; background: #eef2f7; }
+.seg-toggle button {
+  border: 0; background: transparent; border-radius: 7px;
+  padding: 5px 9px; font-size: 11.5px; font-weight: 700; color: #6b7a8c; cursor: pointer;
+}
+.seg-toggle button.on { background: #fff; color: var(--navy); box-shadow: 0 1px 3px rgba(15, 37, 64, .14); }
+.hist-chips {
+  display: flex; gap: 6px; margin-top: 10px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+.hist-chips::-webkit-scrollbar { display: none; }
+.hist-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 10px; border-radius: 99px; border: 1.5px solid var(--line);
+  background: #fff; font-size: 12px; font-weight: 700; color: #55657a; cursor: pointer;
+  white-space: nowrap;
+}
+.hist-chip b { font-size: 11px; font-weight: 800; color: #8a97a8; font-variant-numeric: tabular-nums; }
+.hist-chip:active { transform: scale(.98); }
+.hist-chip.is-on { color: #fff; }
+.hist-chip.is-on b { color: #dbe6f0; }
+.hist-chip.all.is-on { background: var(--navy); border-color: var(--navy); }
+.hist-chip.st-received.is-on { background: #33465c; border-color: #33465c; }
+.hist-chip.st-review.is-on { background: #2563eb; border-color: #2563eb; }
+.hist-chip.st-hold.is-on { background: #ea7317; border-color: #ea7317; }
+.hist-chip.st-done.is-on { background: #0e7c66; border-color: #0e7c66; }
+
+/* 카드별 진행상태 선택 */
+.hist-status { display: flex; gap: 5px; margin-top: 10px; }
+.st-pill {
+  flex: 1 1 0; min-width: 0; padding: 7px 2px; border-radius: 9px;
+  border: 1.5px solid var(--line); background: #fff;
+  font-size: 11.5px; font-weight: 700; color: #7d8b9c; cursor: pointer;
+  white-space: nowrap; line-height: 1.2;
+}
+.st-pill:active { transform: scale(.97); }
+.st-pill.st-hold { color: #b45309; border-color: #f3d3b3; background: #fffaf4; }
+.st-pill.st-review { color: #1d4ed8; border-color: #cfdffc; background: #f7faff; }
+.st-pill.st-review.is-on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.st-pill.st-hold.is-on { background: #ea7317; border-color: #ea7317; color: #fff; }
+.st-pill.st-done { color: #0b6b58; border-color: #cfe9e1; background: #f7fcfa; }
+.st-pill.st-done.is-on { background: #0e7c66; border-color: #0e7c66; color: #fff; }
+.st-pill.st-received.is-on { background: #33465c; border-color: #33465c; color: #fff; }
+
+/* 청구이력 카드 강조 */
+.hist-item.st-hold { border-color: #f5c48f; background: #fffcf7; }
+.hist-item.st-done { border-color: #d9ece7; }
+
+/* 카드별 진행 메모 */
+.hist-memo-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.hist-memo-ico { font-size: 12px; opacity: .75; }
+.modal-card .hist-memo-input, .modal-card input.hist-memo-input {
+  flex: 1 1 auto; min-width: 0; width: 100%;
+  padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px;
+  background: #fbfcfd; font-size: 12.5px; color: var(--ink);
+}
+.modal-card .hist-memo-input:focus { outline: none; border-color: var(--accent); background: #fff; }
+.hist-memo-input::placeholder { color: #a9b4c2; font-size: 12px; }
+
+/* 고객 카드의 최근 청구 상태 */
+.cust-st {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 99px;
+  font-size: 10.5px; font-weight: 700;
+}
+.cust-st.st-received { background: #eef2f6; color: #55657a; }
+.cust-st.st-review { background: #e8f0fe; color: #1d4ed8; }
+.cust-st.st-hold { background: #fff1e2; color: #b45309; }
+.cust-st.st-done { background: #e6f4f0; color: #0b6b58; }
+
+@media (max-width: 380px) {
+  .st-pill { font-size: 11px; padding: 7px 0; }
+  .hist-chip { padding: 6px 8px; font-size: 11.5px; }
+  .hist-month b { font-size: 20px; }
+}
+
 /* ===== 팀원 설정 가이드 ===== */
 .guide {
   margin: 0 0 16px; padding: 12px 14px; border: 1px dashed #c9d6e3;

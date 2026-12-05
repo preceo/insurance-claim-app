@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.8.3" />
+<link rel="stylesheet" href="styles.css?v=1.9.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -449,13 +449,28 @@
     <div class="modal-head">
       <div>
         <h3>📋 청구이력</h3>
-        <p class="modal-sub">이 내용으로 재청구하면 3단계 입력폼이 자동으로 채워집니다.</p>
+        <p class="modal-sub">진행상태를 누르면 바로 저장됩니다 · 이 내용으로 재청구하면 3단계 입력폼이 자동으로 채워집니다.</p>
       </div>
       <button id="histClose" class="icon-btn close-x" title="닫기">✕</button>
     </div>
 
+    <div class="hist-dash">
+      <div class="hist-dash-top">
+        <div class="hist-month">
+          <span class="hist-month-label">이번 달 청구</span>
+          <b id="histMonthTotal">0</b><em>건</em>
+          <span class="hist-month-sub" id="histMonthSub"></span>
+        </div>
+        <div class="seg-toggle" id="histPeriod" role="group" aria-label="기간">
+          <button type="button" data-period="all" class="on">전체</button>
+          <button type="button" data-period="month">이번 달</button>
+        </div>
+      </div>
+      <div class="hist-chips" id="histStatusChips" role="group" aria-label="진행상태별 보기"></div>
+    </div>
+
     <div class="search-wrap">
-      <input id="histSearch" type="search" placeholder="고객 이름 · 연락처 뒤 4자리" autocomplete="off" />
+      <input id="histSearch" type="search" placeholder="고객명 · 보험사 · 진단명 · 메모 검색" autocomplete="off" />
     </div>
 
     <div id="histCustomerBar" class="hist-custbar hidden">
@@ -468,7 +483,7 @@
       <button id="histClearLocal" class="btn btn-sm btn-ghost hidden">이 기기 기록 비우기</button>
     </div>
     <div id="historyList" class="hist-list"></div>
-    <p class="mini-note" id="histNote">발행한 청구는 이 기기에 자동 저장됩니다. 구글 시트 기록은 상단 ☁️에서 확인할 수 있습니다.</p>
+    <p class="mini-note" id="histNote">상태·메모는 이 기기에 바로 저장되고, 구글 시트가 연결돼 있으면 시트 청구이력에도 함께 반영됩니다. 시트 기록은 상단 ☁️에서 확인할 수 있습니다.</p>
   </div>
 </div>
 
@@ -496,7 +511,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.8.3 · 손해보험 11개사 · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.9.0 · 손해보험 11개사 · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -626,7 +641,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.8.3"></script>
-<script src="app.js?v=1.8.3"></script>
+<script src="crop.js?v=1.9.0"></script>
+<script src="app.js?v=1.9.0"></script>
 </body>
 </html>
