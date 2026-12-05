@@ -1,4 +1,6 @@
-/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.0)
+/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.1)
+   - v1.1.1: 휴대폰(안드로이드 크롬)에서도 바로 보이는 미리보기 — pdf.js 로 각 페이지를 캔버스에 그림.
+              폴드 펼친 폭에서 발송 준비 시트가 오른쪽으로 밀리지 않게 고침. 메리츠화재 팩스번호 기본값.
    - 팀원 공유용: 특정 사용자의 드라이브 ID·폴더 ID·고객명을 코드에 두지 않습니다.
    - 기본 연결: 🔵 Google 계정으로 로그인 (Google Identity Services + Drive API v3 직접 호출).
      로그인하면 내 드라이브의 '메리츠 가설동' 폴더를 찾고(없으면 생성) PDF 목록·이력 파일을 읽습니다.
@@ -19,7 +21,8 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.1.0';
+  var DEFAULT_FAX = '0505-048-1000';   // 메리츠화재 팩스번호 기본값
+  var VERSION = '1.1.1';
 
   /* Google OAuth (대표님이 발급한 OAuth 2.0 클라이언트 ID) */
   var CLIENT_ID = '738293047949-2244haq4ni3l0v41g2frr943vtsvur7v.apps.googleusercontent.com';
@@ -1163,8 +1166,8 @@
     };
     state.send = it;
     state.split = false;
-    state.previewUrl = null;
     show($('#postShare'), false);
+    previewCleanup();
     show($('#previewBox'), false);
     openSheet('sheetSend');
     $('#sendName').textContent = it.name;
@@ -1303,21 +1306,129 @@
     var it = state.send;
     if (!it || !it.bytes) { toast('PDF를 아직 불러오지 못했습니다.'); return; }
     var blob = new Blob([it.bytes], { type: 'application/pdf' });
-    setPreview(blob);
+    setPreview(blob, (it.pages ? '전체 ' + it.pages + '쪽' : '전체'));
   }
   async function previewSegment(it, from, to) {
     try {
       var blob = await slicePdf(it.bytes, from, to);
-      setPreview(blob);
+      setPreview(blob, '1인분 · ' + (from + 1) + '–' + to + '쪽');
     } catch (e) { toast('미리보기를 만들지 못했습니다.', 2600); }
   }
-  function setPreview(blob) {
-    if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+
+  /* ---------------- 미리보기 (pdf.js → canvas) ----------------
+     안드로이드 크롬은 iframe 의 PDF 를 그려 주지 않고 [열기] 버튼만 보여 줍니다.
+     그래서 pdf.js 로 페이지를 캔버스에 직접 그리고, 한 영역 안에서 위아래로 스크롤해 봅니다. */
+  var PV = { doc: null, token: 0, canvases: [], cur: 1, raf: 0 };
+
+  function pdfjsReady() { return !!(window.pdfjsLib && window.pdfjsLib.getDocument); }
+
+  function previewCleanup() {
+    PV.token++;
+    if (PV.doc) { try { PV.doc.destroy(); } catch (e) { } PV.doc = null; }
+    PV.canvases = [];
+    PV.cur = 1;
+    if (state.previewUrl) { try { URL.revokeObjectURL(state.previewUrl); } catch (e) { } state.previewUrl = null; }
+    var pagesEl = $('#previewPages');
+    if (pagesEl) { pagesEl.innerHTML = ''; pagesEl.style.minHeight = ''; }
+  }
+
+  async function setPreview(blob, label) {
+    var box = $('#previewBox');
+    previewCleanup();
+    show(box, true);
     state.previewUrl = URL.createObjectURL(blob);
-    $('#previewFrame').src = state.previewUrl;
     $('#previewNew').href = state.previewUrl;
-    show($('#previewBox'), true);
-    $('#previewBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('#pvPageLabel').textContent = '불러오는 중…';
+    $('#pvNote').textContent = label || '손가락으로 넘겨 전체 페이지를 볼 수 있습니다.';
+    $('#pvPrev').disabled = true;
+    $('#pvNext').disabled = true;
+    try { box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { }
+    if (!pdfjsReady()) { previewFallback(); return; }
+
+    var token = PV.token;
+    try {
+      var ab = await blob.arrayBuffer();
+      var doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(ab) }).promise;
+      if (token !== PV.token) { try { doc.destroy(); } catch (e) { } return; }
+      PV.doc = doc;
+      var pagesEl = $('#previewPages');
+      var scrollEl = $('#previewScroll');
+      var avail = Math.max(220, Math.floor((scrollEl.clientWidth || 340) - 16));
+      var widthPx = Math.min(avail, 620);
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var canvasPx = Math.min(widthPx * dpr, 1240);   // 큰 화면에서도 메모리를 넘기지 않게
+      for (var i = 1; i <= doc.numPages; i++) {
+        var page = await doc.getPage(i);
+        if (token !== PV.token) return;
+        var base = page.getViewport({ scale: 1 });
+        var view = page.getViewport({ scale: canvasPx / base.width });
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(view.width));
+        canvas.height = Math.max(1, Math.round(view.height));
+        canvas.style.maxWidth = widthPx + 'px';
+        canvas.setAttribute('data-page', String(i));
+        pagesEl.appendChild(canvas);
+        PV.canvases.push(canvas);
+        $('#pvPageLabel').textContent = i + ' / ' + doc.numPages + ' 그리는 중…';
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport: view }).promise;
+        await new Promise(function (r) { setTimeout(r, 0); });
+      }
+      if (token !== PV.token) return;
+      updatePreviewNav();
+    } catch (e) {
+      if (token !== PV.token) return;
+      previewFallback();
+    }
+  }
+
+  /* pdf.js 를 못 쓰는 예전 브라우저 → 기존처럼 iframe 으로 (보이면 보이는 대로) */
+  function previewFallback() {
+    var pagesEl = $('#previewPages');
+    pagesEl.innerHTML = '';
+    var fr = document.createElement('iframe');
+    fr.id = 'previewFrame';
+    fr.title = 'PDF 미리보기';
+    fr.src = state.previewUrl;
+    fr.style.cssText = 'width:100%;height:100%;border:0;background:#fff';
+    pagesEl.appendChild(fr);
+    pagesEl.style.minHeight = '420px';
+    $('#pvPageLabel').textContent = 'PDF 미리보기';
+    $('#pvNote').textContent = '이 기기에서 바로 그리지 못해 기본 뷰어로 엽니다. 안 보이면 ‘새 창’을 눌러 주세요.';
+    $('#pvPrev').disabled = true;
+    $('#pvNext').disabled = true;
+  }
+
+  function canvasTop(c) {
+    var scrollEl = $('#previewScroll');
+    if (!scrollEl) return 0;
+    return c.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+  }
+
+  function previewCurrentPage() {
+    var scrollEl = $('#previewScroll');
+    if (!scrollEl || !PV.canvases.length) return 1;
+    var mid = scrollEl.scrollTop + scrollEl.clientHeight / 2;
+    var best = 1;
+    for (var i = 0; i < PV.canvases.length; i++) {
+      if (canvasTop(PV.canvases[i]) <= mid) best = i + 1; else break;
+    }
+    return best;
+  }
+
+  function updatePreviewNav() {
+    var n = PV.canvases.length;
+    if (!n) return;
+    PV.cur = previewCurrentPage();
+    $('#pvPageLabel').textContent = PV.cur + ' / ' + n;
+    $('#pvPrev').disabled = PV.cur <= 1;
+    $('#pvNext').disabled = PV.cur >= n;
+  }
+
+  function previewScrollToPage(n) {
+    var c = PV.canvases[n - 1];
+    var scrollEl = $('#previewScroll');
+    if (!c || !scrollEl) return;
+    scrollEl.scrollTo({ top: Math.max(0, canvasTop(c) - 8), behavior: 'smooth' });
   }
 
   function markSent(item, mode, opts) {
@@ -1389,6 +1500,7 @@
     var el = document.getElementById(id);
     if (!el) return;
     el.classList.remove('show');
+    if (id === 'sheetSend') { try { previewCleanup(); } catch (e) { } }
     if (!document.querySelector('.sheet.show')) document.body.style.overflow = '';
   }
   function closeAllSheets() {
@@ -1545,6 +1657,9 @@
   }
 
   function init() {
+    if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+      try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; } catch (e) { }
+    }
     var p = params();
     state.demo = p.get('demo') === '1';
     state.conn = state.demo ? '' : (lsGet(LS.conn, '') || '');
@@ -1563,7 +1678,7 @@
     var folder = (p.get('folder') || '').trim();
     if (folder && !state.demo) { state.folderName = folder; lsSet(LS.folder, folder); }
 
-    state.fax = lsGet(LS.fax, '');
+    state.fax = (lsGet(LS.fax, '') || '').trim() || DEFAULT_FAX;   // 저장한 번호가 없으면 메리츠화재 기본값
 
     function on(sel, ev, fn) { var el = $(sel); if (el) el.addEventListener(ev, fn); }
 
@@ -1606,7 +1721,7 @@
     });
 
     /* 발송 준비 */
-    $('#btnSendClose').addEventListener('click', function () { closeSheet('sheetSend'); state.send = null; });
+    $('#btnSendClose').addEventListener('click', function () { closeSheet('sheetSend'); state.send = null; previewCleanup(); });
     $('#btnShare').addEventListener('click', shareWhole);
     $('#btnDoneMark').addEventListener('click', function () {
       if (!state.send) { toast('파일을 먼저 불러오세요.'); return; }
@@ -1622,6 +1737,13 @@
       if (state.send) fillSendSheet(state.send, findRec(state.send) || newRec(state.send));
     });
     $('#btnPreview').addEventListener('click', previewWhole);
+    on('#pvPrev', 'click', function () { previewScrollToPage(Math.max(1, PV.cur - 1)); });
+    on('#pvNext', 'click', function () { previewScrollToPage(Math.min(PV.canvases.length, PV.cur + 1)); });
+    var pvScroll = $('#previewScroll');
+    if (pvScroll) pvScroll.addEventListener('scroll', function () {
+      if (PV.raf) return;
+      PV.raf = requestAnimationFrame(function () { PV.raf = 0; updatePreviewNav(); });
+    }, { passive: true });
     $('#btnDownload').addEventListener('click', function () {
       var it = state.send;
       if (!it || !it.bytes) { toast('PDF를 아직 불러오지 못했습니다.'); return; }

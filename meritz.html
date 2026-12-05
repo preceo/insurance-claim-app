@@ -20,6 +20,7 @@
     background:var(--bg); color:var(--ink);
     font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
     font-size:15px; line-height:1.5; padding-bottom:calc(28px + var(--safe-b));
+    max-width:100vw; overflow-x:hidden;
   }
   button{font-family:inherit}
   header.topbar{
@@ -175,7 +176,8 @@
   .sheet .panel{
     position:absolute;left:0;right:0;bottom:0;top:0;background:var(--bg);
     display:flex;flex-direction:column;transform:translateY(12px);opacity:.6;
-    transition:transform .18s ease,opacity .18s ease
+    transition:transform .18s ease,opacity .18s ease;
+    width:100%; max-width:100vw; overflow:hidden
   }
   .sheet.show .panel{transform:none;opacity:1}
   .sheet .phead{
@@ -197,7 +199,11 @@
     .sheet .pbody{min-height:0}
   }
   @media (min-width:720px){
-    .sheet .panel{top:auto;bottom:0;border-radius:18px 18px 0 0;max-height:94vh;left:50%;transform:translateX(-50%);width:700px}
+    /* 폴드 펼침(600~800px): 좌우 여백을 두고 화면 안에 딱 맞춤 (translateX 로 밀리지 않게 margin auto) */
+    .sheet .panel{
+      top:auto;bottom:0;left:0;right:0;margin:0 auto;width:min(700px,100vw);
+      max-width:100vw;border-radius:18px 18px 0 0;max-height:94vh
+    }
   }
 
   .filebar{
@@ -268,8 +274,28 @@
   .postshare .btn{padding:7px 10px;font-size:12px;border-radius:9px;width:auto}
 
   .previewbox{margin-top:12px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#eef1f6}
-  .previewbox iframe{display:block;width:100%;height:320px;border:0;background:#fff}
-  .previewbox .pb{padding:8px 10px;font-size:11.5px;color:var(--sub);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .previewbox iframe{display:block;width:100%;height:420px;border:0;background:#fff}
+  .pvbar{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;
+    background:#fff;border-bottom:1px solid var(--line)
+  }
+  .pvbar .pvn{font-size:11.5px;font-weight:800;color:var(--navy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pvbtns{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+  .pvbtn{
+    border:1px solid #ccd7e5;background:#fff;color:var(--navy);border-radius:8px;padding:3px 9px;
+    font-size:12px;font-weight:800;line-height:1.5;cursor:pointer
+  }
+  .pvbtn:active{background:#eef2f8}
+  .pvbtn:disabled{opacity:.35}
+  .pvbar a{color:var(--navy2);font-size:11.5px;font-weight:700;text-decoration:none;padding-left:2px;white-space:nowrap}
+  .pvscroll{height:min(58vh,430px);overflow:auto;-webkit-overflow-scrolling:touch;background:#e6eaf0;padding:8px}
+  .pvpages{display:flex;flex-direction:column;gap:8px;align-items:center;min-height:60px}
+  .pvpages canvas{display:block;width:100%;height:auto;background:#fff;border-radius:3px;box-shadow:0 1px 4px rgba(15,37,64,.18)}
+  .pvpages .pvmsg{padding:24px 10px;font-size:12.5px;color:var(--sub);text-align:center;line-height:1.6}
+  .previewbox .pb{
+    padding:8px 10px;font-size:11.5px;color:var(--sub);display:flex;justify-content:space-between;
+    gap:8px;flex-wrap:wrap;background:#fff;border-top:1px solid var(--line)
+  }
 
   .guided{display:flex;flex-direction:column;gap:10px}
   .step{
@@ -367,7 +393,7 @@
     <div class="list" id="doneList"></div>
   </section>
 
-  <div class="ver">meritz v1.1.0 · 프라임에셋 · 팀원 공유용</div>
+  <div class="ver">meritz v1.1.1 · 프라임에셋 · 팀원 공유용</div>
 </main>
 
 <!-- ===== 발송 준비 ===== -->
@@ -409,10 +435,20 @@
           <button type="button" class="btn line" id="btnPreview">👁 미리보기</button>
           <button type="button" class="btn line" id="btnDownload">⬇ 다운로드</button>
         </div>
-        <div class="previewbox hidden" id="previewBox">
-          <iframe id="previewFrame" title="PDF 미리보기"></iframe>
-          <div class="pb"><span>미리보기가 안 보이면 ‘새 창에서 열기’를 눌러 주세요.</span><a id="previewNew" href="#" target="_blank" rel="noopener">새 창에서 열기</a></div>
+      </div>
+
+      <!-- 미리보기: 휴대폰에서도 바로 보이도록 pdf.js 로 각 페이지를 캔버스에 그립니다 -->
+      <div class="previewbox hidden" id="previewBox">
+        <div class="pvbar">
+          <span class="pvn" id="pvPageLabel">미리보기</span>
+          <div class="pvbtns">
+            <button type="button" class="pvbtn" id="pvPrev" aria-label="이전 페이지">▲</button>
+            <button type="button" class="pvbtn" id="pvNext" aria-label="다음 페이지">▼</button>
+            <a id="previewNew" href="#" target="_blank" rel="noopener">새 창</a>
+          </div>
         </div>
+        <div class="pvscroll" id="previewScroll"><div class="pvpages" id="previewPages"></div></div>
+        <div class="pb"><span id="pvNote">손가락으로 넘겨 전체 페이지를 볼 수 있습니다.</span></div>
       </div>
 
       <div class="faxbox">
@@ -422,6 +458,7 @@
       <div class="field">
         <label for="inFax">수신번호를 적어 두면 공유할 때 자동으로 복사합니다</label>
         <input id="inFax" inputmode="tel" autocomplete="off" placeholder="예: 0505-000-0000" />
+        <div class="hint">메리츠화재 기본 수신번호 <b>0505-048-1000</b>이 미리 들어 있습니다. 다른 번호로 바꾸면 그 번호가 저장됩니다.</div>
       </div>
 
       <div class="postshare hidden" id="postShare">
@@ -586,7 +623,8 @@
 <div id="toast"></div>
 
 <script src="vendor/pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="meritz.js?v=1.1.0"></script>
+<script src="meritz.js?v=1.1.1"></script>
 </body>
 </html>
