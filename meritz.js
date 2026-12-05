@@ -15,7 +15,7 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.0';
+  var VERSION = '1.0.1';
 
   var state = {
     url: '',
