@@ -1,4 +1,7 @@
-/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.3)
+/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.4)
+   - v1.1.4: 카카오톡 등 인앱 브라우저를 감지해 상단에 안내 배너 + 안드로이드는 '🌐 크롬으로 바로 열기'
+              (intent:// … package=com.android.chrome). iOS 는 ⋮ → Safari로 열기 안내. 공유가 다운로드로
+              떨어질 때 토스트로도 크롬 열기를 안내.
    - v1.1.3: Google OAuth 클라이언트 ID 를 meritzok 프로젝트 전용 ID 로 교체.
    - v1.1.2: 발송 준비 시트 하단의 ✅ 발송 완료 버튼을 없애고 📤 모바일 팩스 공유 하나만 전체 폭으로.
               (메인 목록의 발송 완료·재발송은 그대로. 공유 직후 안내 줄의 발송 완료로도 기록됩니다.)
@@ -25,7 +28,7 @@
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
   var DEFAULT_FAX = '0505-048-1000';   // 메리츠화재 팩스번호 기본값
-  var VERSION = '1.1.3';
+  var VERSION = '1.1.4';
 
   /* Google OAuth (대표님이 발급한 OAuth 2.0 클라이언트 ID) */
   var CLIENT_ID = '352064307967-9lifikohkra7mrhdmhkciosdc06vcaor.apps.googleusercontent.com';
@@ -105,6 +108,60 @@
   function lsGet(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { } }
+
+  /* ---------------- 인앱 브라우저(카카오톡 등) 감지 ---------------- */
+  function detectInApp() {
+    var ua = navigator.userAgent || '';
+    var android = /Android/i.test(ua);
+    var ios = /iPhone|iPad|iPod/i.test(ua) && !android;
+    var app = '';
+    if (/KAKAOTALK/i.test(ua)) app = '카카오톡';
+    else if (/KAKAOSTORY/i.test(ua)) app = '카카오스토리';
+    else if (/NAVER\s*\(inapp/i.test(ua)) app = '네이버';
+    else if (/Instagram/i.test(ua)) app = '인스타그램';
+    else if (/FBAN|FBAV|FB_IAB/i.test(ua)) app = '페이스북';
+    else if (/(^|[;\s])Line\//i.test(ua)) app = '라인';
+    else if (/DaumApps|\bDaum\b/i.test(ua)) app = '다음';
+    else if (android && /;\s*wv\)/i.test(ua)) app = '이 앱';
+    return { inApp: !!app, app: app, android: android, ios: ios };
+  }
+  var INAPP = detectInApp();
+
+  /* 안드로이드 크롬으로 현재 페이지를 넘기는 intent URL */
+  function chromeIntentUrl() {
+    return 'intent://' + location.host + location.pathname + location.search +
+      '#Intent;scheme=https;package=com.android.chrome;end';
+  }
+
+  function setupInAppBanner() {
+    var wrap = $('#inappBanner');
+    if (!wrap || !INAPP.inApp) return;
+    var title = $('#inappTitle'), sub = $('#inappSub'), btn = $('#btnOpenChrome');
+    if (title) title.textContent = INAPP.app + ' 안에서는 모바일팩스 공유와 Google 로그인이 제한될 수 있습니다';
+    if (INAPP.android) {
+      if (sub) sub.textContent = '크롬으로 열면 공유와 로그인이 그대로 됩니다.';
+      if (btn) {
+        var href = chromeIntentUrl();
+        btn.setAttribute('href', href);
+        btn.classList.remove('hidden');
+        btn.addEventListener('click', function (e) {
+          e.preventDefault();
+          try { location.href = href; } catch (err) { }
+          setTimeout(function () {
+            if (document.visibilityState === 'visible') {
+              toast('크롬이 바로 안 열리면 오른쪽 위 ⋮ → "다른 앱으로 열기"를 눌러 주세요.', 4200);
+            }
+          }, 1800);
+        });
+      }
+    } else if (INAPP.ios) {
+      if (sub) sub.textContent = '오른쪽 아래 ⋮ → Safari로 열기 를 눌러 주세요.';
+      if (btn) btn.classList.add('hidden');
+    } else if (sub) {
+      sub.textContent = '휴대폰 크롬에서 열면 공유와 로그인이 그대로 됩니다.';
+    }
+    wrap.classList.remove('hidden');
+  }
 
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1301,7 +1358,13 @@
     }
     downloadBlob(blob, name);
     show($('#postShare'), true);
-    toast('PDF를 저장했습니다. 모바일팩스 앱에서 파일을 골라 보내세요.', 3600);
+    var msg = 'PDF를 저장했습니다. 모바일팩스 앱에서 파일을 골라 보내세요.';
+    if (INAPP.inApp && INAPP.android) {
+      msg += '\n' + INAPP.app + ' 안에서는 공유가 안 돼요. 상단 [크롬으로 열기]를 눌러 주세요.';
+    } else if (INAPP.inApp) {
+      msg += '\n' + INAPP.app + ' 안에서는 공유가 안 돼요. ⋮ → Safari로 열어 주세요.';
+    }
+    toast(msg, INAPP.inApp ? 4600 : 3600);
     return 'saved';
   }
 
@@ -1660,6 +1723,7 @@
   }
 
   function init() {
+    setupInAppBanner();
     if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
       try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; } catch (e) { }
     }

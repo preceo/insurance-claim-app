@@ -320,9 +320,27 @@
   #toast{
     position:fixed;left:50%;bottom:calc(22px + var(--safe-b));transform:translateX(-50%) translateY(10px);
     background:rgba(16,28,44,.94);color:#fff;font-size:13px;padding:11px 15px;border-radius:12px;z-index:90;
-    max-width:min(92vw,520px);text-align:center;line-height:1.4;opacity:0;pointer-events:none;transition:.18s
+    max-width:min(92vw,520px);text-align:center;line-height:1.4;opacity:0;pointer-events:none;transition:.18s;
+    white-space:pre-line
   }
   #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* 카카오톡 등 인앱 브라우저 안내 배너 */
+  .inapp-banner{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:11px 14px;background:linear-gradient(#fff8e8,#fff0d4);border-bottom:1px solid #f0d7a4;
+    color:#7a4b0a;font-size:12.5px;line-height:1.45
+  }
+  .inapp-banner .inapp-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 190px}
+  .inapp-banner strong{font-size:12.8px;font-weight:800;letter-spacing:-.2px}
+  .inapp-banner .inapp-sub{font-size:12px;color:#8a5c17}
+  .inapp-banner .inapp-btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    padding:9px 14px;border-radius:11px;background:#1a73e8;color:#fff;font-size:13px;font-weight:800;
+    text-decoration:none;white-space:nowrap;box-shadow:0 2px 8px rgba(26,115,232,.25)
+  }
+  .inapp-banner .inapp-btn:active{background:#1558b0}
+  @media (max-width:359px){ .inapp-banner .inapp-btn{flex:1 1 100%} }
 </style>
 </head>
 <body>
@@ -341,6 +359,14 @@
     <button id="btnGuide" class="icon-btn" title="팀원 연결 가이드">❓</button>
   </div>
 </header>
+
+<div class="inapp-banner hidden" id="inappBanner" role="alert">
+  <div class="inapp-text">
+    <strong id="inappTitle">카카오톡 안에서는 모바일팩스 공유와 Google 로그인이 제한될 수 있습니다</strong>
+    <span class="inapp-sub" id="inappSub">아래 버튼으로 크롬에서 열면 그대로 사용할 수 있어요.</span>
+  </div>
+  <a class="inapp-btn hidden" id="btnOpenChrome" href="#">🌐 크롬으로 바로 열기</a>
+</div>
 
 <nav class="tabs" id="tabs">
   <button type="button" data-tab="pending" class="on">📋 발송 대기 <em id="cntPending">0</em></button>
@@ -393,7 +419,7 @@
     <div class="list" id="doneList"></div>
   </section>
 
-  <div class="ver">meritz v1.1.3 · 프라임에셋 · 팀원 공유용</div>
+  <div class="ver">meritz v1.1.4 · 프라임에셋 · 팀원 공유용</div>
 </main>
 
 <!-- ===== 발송 준비 ===== -->
@@ -624,6 +650,6 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/pdf.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="meritz.js?v=1.1.3"></script>
+<script src="meritz.js?v=1.1.4"></script>
 </body>
 </html>
