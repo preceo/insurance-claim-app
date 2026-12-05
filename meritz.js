@@ -1,4 +1,6 @@
-/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.1)
+/* 메리츠 가설동 · 모바일 팩스 + 3개월 재발송 관리 (v1.1.2)
+   - v1.1.2: 발송 준비 시트 하단의 ✅ 발송 완료 버튼을 없애고 📤 모바일 팩스 공유 하나만 전체 폭으로.
+              (메인 목록의 발송 완료·재발송은 그대로. 공유 직후 안내 줄의 발송 완료로도 기록됩니다.)
    - v1.1.1: 휴대폰(안드로이드 크롬)에서도 바로 보이는 미리보기 — pdf.js 로 각 페이지를 캔버스에 그림.
               폴드 펼친 폭에서 발송 준비 시트가 오른쪽으로 밀리지 않게 고침. 메리츠화재 팩스번호 기본값.
    - 팀원 공유용: 특정 사용자의 드라이브 ID·폴더 ID·고객명을 코드에 두지 않습니다.
@@ -22,7 +24,7 @@
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
   var DEFAULT_FAX = '0505-048-1000';   // 메리츠화재 팩스번호 기본값
-  var VERSION = '1.1.1';
+  var VERSION = '1.1.2';
 
   /* Google OAuth (대표님이 발급한 OAuth 2.0 클라이언트 ID) */
   var CLIENT_ID = '738293047949-2244haq4ni3l0v41g2frr943vtsvur7v.apps.googleusercontent.com';
@@ -1723,10 +1725,6 @@
     /* 발송 준비 */
     $('#btnSendClose').addEventListener('click', function () { closeSheet('sheetSend'); state.send = null; previewCleanup(); });
     $('#btnShare').addEventListener('click', shareWhole);
-    $('#btnDoneMark').addEventListener('click', function () {
-      if (!state.send) { toast('파일을 먼저 불러오세요.'); return; }
-      markSent(state.send, state.split ? 'split' : 'whole');
-    });
     $('#btnPostDone').addEventListener('click', function () {
       if (!state.send) { closeSheet('sheetSend'); return; }
       markSent(state.send, state.split ? 'split' : 'whole');
