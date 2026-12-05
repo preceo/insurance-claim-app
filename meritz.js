@@ -886,7 +886,7 @@
     $('#doneBadge').textContent = done.length + '건';
     $('#chipResend').textContent = needs.length;
 
-    show($('#loginCard'), !state.demo && !logged && !appsOn);
+    show($('#loginCard'), loginCardVisible());
     show($('#demoBanner'), state.demo);
     show($('#resendBanner'), needs.length > 0);
     $('#resendCount').textContent = needs.length;
@@ -908,6 +908,12 @@
     renderPending(pending);
     renderDone(done);
     setTab(state.tab, true);
+  }
+
+  function loginCardVisible() {
+    if (state.demo) return false;
+    if (googleConnected() || (state.conn === 'apps' && state.url)) return false;
+    return state.tab === 'pending' || state.needsLogin;
   }
 
   function pendingItems() {
@@ -1072,6 +1078,7 @@
     $$('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === state.tab); });
     show($('#panePending'), state.tab === 'pending');
     show($('#paneDone'), state.tab === 'done');
+    show($('#loginCard'), loginCardVisible());
     if (!skipSave) lsSet(LS.tab, state.tab);
   }
 
@@ -1411,6 +1418,7 @@
     }
     show($('#btnGoogleLogin'), !on);
     show($('#gActions'), on);
+    show($('#btnDisconnect'), state.conn === 'apps' && !!state.url);
     var link = $('#gFolderLink');
     if (link) {
       show(link, on && !!state.folderId);
@@ -1647,6 +1655,13 @@
     on('#btnSaveConn', 'click', saveConn);
     on('#btnDisconnect', 'click', disconnect);
     on('#btnSyncNow', 'click', function () {
+      if (googleConnected()) {
+        $('#syncStatus').textContent = '동기화 중…';
+        driveLoad().then(function () {
+          $('#syncStatus').textContent = '마지막 동기화 ' + new Date().toTimeString().slice(0, 5);
+        });
+        return;
+      }
       if (!state.url) { toast('먼저 드라이브를 연결해 주세요.'); return; }
       $('#syncStatus').textContent = '동기화 중…';
       loadFiles().then(function () {
