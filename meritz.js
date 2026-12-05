@@ -15,7 +15,7 @@
   var PER_PERSON = 3;      // 가설동 1인분 = 3장
   var CYCLE_DAYS = 90;     // 3개월
   var SOON_DAYS = 7;       // 만료 임박
-  var VERSION = '1.0.6';
+  var VERSION = '1.0.7';
 
   var state = {
     url: '',
@@ -948,6 +948,23 @@
       return '';
     }
   }
+  var SHARE_MSG = [
+    '[메리츠 가설동 · 모바일 팩스 앱]',
+    'https://preceo.github.io/insurance-claim-app/meritz.html',
+    '',
+    '1) 링크를 열고 오른쪽 위 ❓ 를 누르면 3단계 안내가 나옵니다.',
+    '2) script.google.com → 새 프로젝트 → 코드 붙여넣기 → [배포] 웹 앱 (실행: 나 / 액세스: 모든 사용자)',
+    '3) 나온 주소(.../exec)를 앱 ⚙️ 에 붙여넣고 저장하면 내 드라이브에 \'메리츠 가설동\' 폴더가 자동으로 만들어집니다.',
+    '',
+    'PDF를 그 폴더에 올리면 목록에 뜨고, 모바일 팩스로 바로 보낼 수 있어요.',
+    '보낸 파일은 90일(3개월) 뒤에 재발송 필요로 다시 올라옵니다.'
+  ].join('\n');
+
+  async function copyShareMsg() {
+    var ok = await copyText(SHARE_MSG);
+    toast(ok ? '팀원에게 보낼 안내 문구를 복사했습니다.' : '복사가 안 되면 ❓ 안내를 캡처해 보내 주세요.', 3200);
+  }
+
   async function copyGuideCode() {
     var code = await loadGuideCode();
     if (!code) { toast('코드를 불러오지 못했습니다. [파일 받기]를 눌러 주세요.'); return; }
@@ -1069,6 +1086,7 @@
 
     /* 가이드 */
     $('#btnCopyCode').addEventListener('click', copyGuideCode);
+    $('#btnCopyMsg').addEventListener('click', copyShareMsg);
     $('#btnGuideToSettings').addEventListener('click', function () { closeSheet('sheetGuide'); openSettings(); });
 
     /* 메모 */
