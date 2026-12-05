@@ -203,7 +203,8 @@ html, body {
 .hist-diag { margin-top: 3px; font-size: 14px; font-weight: 700; color: var(--ink); }
 .hist-meta { margin-top: 4px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .hist-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-.hist-actions .btn { flex: 1; }
+.hist-actions .btn { flex: 0 0 auto; white-space: nowrap; }
+.hist-actions .hist-nolink { flex: 1 1 auto; }
 .hist-nolink { flex: 1; font-size: 11px; color: #9aa8b8; }
 
 /* ===== 청구이력 진행상태 대시보드 (v1.9.0) ===== */
