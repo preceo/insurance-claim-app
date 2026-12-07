@@ -1,8 +1,16 @@
 /* ============================================================
-   가설동 동의서 — 화면 로직 (v2.2.2)
+   가설동 동의서 — 화면 로직 (v2.2.3)
    KB손보 · 메리츠 · 삼성화재 · DB손보 4개사. 체크·날짜·성명·서명을 넣어
    완성 PDF를 만들고 모바일팩스로 넘긴다.
    실제 PDF 그리기는 consent-core.js 가 맡는다(로컬 테스트와 같은 코드).
+
+   v2.2.3
+   · 팀원 배포용 — Apps Script 주소(?apps=)로 붙는 모드에서도 목록 응답의
+     insurer·folder 를 읽어 회사 배지·회사 필터가 미니앱과 같이 뜨게 했다.
+     폴더 이름(KB손보·메리츠·삼성화재·DB손보)만 와도 회사를 알아본다.
+     목록이 비었을 때는 서버가 준 안내문을 그대로 보여 준다.
+   · '이름으로 대신' 글꼴은 미니앱 백엔드가 있을 때만 그쪽에서 받는다
+     (깃허브 페이지 + Apps Script 모드에서 글꼴을 못 받아 PDF가 막히던 문제).
 
    v2.2.2
    · 미성년 자녀(피보험자)도 손글씨로 직접 서명한다 — DB손보 4쪽 합본에서
@@ -27,7 +35,7 @@
      목록에 회사 배지와 회사별 필터 탭을 붙였다.
    · 파일을 열면 그 회사 양식 좌표로 동의함 전부 체크 + 오늘 날짜 + 고객명이 자동으로 들어간다.
      서명은 지금처럼 '이름으로 대신' 또는 손글씨.
-   · 파일명(20261206_박정호_삼성화재_가설동.pdf)에서도 고객명을 뽑는다.
+   · 파일명(20261206_홍길동_삼성화재_가설동.pdf)에서도 고객명을 뽑는다.
    · 지원하지 않는 회사(현대해상 등)는 안내만 하고 자동 기입하지 않는다.
    v1.3.0 (미니앱) 변경점
    · 드라이브에서 원본을 지워도 내려받은 사본이 있으면 목록에 계속 남는다(사본 보관중 표시).
@@ -73,6 +81,8 @@
     unsupported: false,  // 좌표가 없는 회사 — 자동 기입하지 않는다
     filter: '',          // 목록 회사 필터 ('' = 전체)
     insurerTabs: [],     // [{key,label,count}]
+    folderName: '',      // Apps Script 가 알려 준 최상위 폴더 이름(보통 '가설동')
+    listNote: '',        // 서버가 준 안내문 — 빈 폴더·설치 안내 등
     blob: null,
     blobKey: '',
     folderUrl: '',
@@ -477,7 +487,7 @@
     }
     var nm = (item.sec.name || '').trim();
     if (nm) { apply(nm); return; }
-    askText('피보험자(미성년) 이름', '자녀 이름을 적어 주세요. 그 이름이 자녀 서명 칸에 들어갑니다.', '예: 전민기', '', apply);
+    askText('피보험자(미성년) 이름', '자녀 이름을 적어 주세요. 그 이름이 자녀 서명 칸에 들어갑니다.', '예: 김민준', '', apply);
   }
 
   /* 서명 패드 머리말 — 성인/법정대리인/자녀를 이름으로 구분해 보여 준다 */
@@ -575,7 +585,7 @@
   function showUnsupported() {
     var label = state.insurerLabel || '이 회사';
     $('#unsupportedText').innerHTML = '<b>' + escapeHtml(label) + '</b> 양식은 아직 자동 기입(동의함 체크·날짜·서명)을 준비하지 못했습니다.' +
-      '<br>드라이브 원본을 열어 직접 작성해 주시고, 필요하면 헤니에게 이 양식 추가를 맡겨 주세요.';
+      '<br>드라이브 원본을 열어 직접 작성해 주시고, 필요하면 앱 담당자에게 이 양식 추가를 요청해 주세요.';
     show($('#unsupportedBox'), true);
     show($('#writeTools'), false);
     show($('#bottomBar'), false);
@@ -910,7 +920,7 @@
       }
     } catch (e) { /* 미니앱은 폴더 파일 fetch 가 막혀 있을 수 있다 */ }
     // 2) 백엔드에서 조각으로
-    if (state.mode) {
+    if (state.mode === 'mini') {
       fontBytesCache = await loadFontViaApi();
       return fontBytesCache;
     }
@@ -1208,8 +1218,9 @@
     try {
       var d = await apiJson('api/files' + (force ? '?refresh=1' : ''), 45000);
       if (!d || d.ok !== true) throw new Error((d && d.error) || '목록을 받지 못했습니다.');
-      state.folderFiles = d.files || [];
+      state.folderFiles = normalizeListFiles(d.files);
       state.insurerTabs = d.insurers || [];
+      if (d.folder) state.folderName = d.folder;
       miniShell();
       renderFolderList();
       show($('#miniRetryRow'), false);
@@ -1262,6 +1273,39 @@
   }
 
   /* ---------------- 가설동 폴더 목록 ---------------- */
+  /* 폴더 이름으로 회사 알아보기 — 회사 폴더 이름이 'KB'·'DB'처럼 짧아도 잡는다 */
+  function folderInsurer(name) {
+    var t = String(name || '').toLowerCase().replace(/\s+/g, '');
+    if (!t) return '';
+    if (t.indexOf('kb') >= 0) return 'kb';
+    if (t.indexOf('메리츠') >= 0 || t.indexOf('meritz') >= 0) return 'meritz';
+    if (t.indexOf('삼성') >= 0 || t.indexOf('samsung') >= 0) return 'samsung';
+    if (t.indexOf('현대') >= 0 || t.indexOf('hyundai') >= 0) return 'hyundai';
+    if (t.indexOf('db') >= 0) return 'db';
+    if (t.indexOf('롯데') >= 0 || t.indexOf('lotte') >= 0) return 'lotte';
+    if (t.indexOf('한화') >= 0 || t.indexOf('hanwha') >= 0) return 'hanwha';
+    if (t.indexOf('흥국') >= 0 || t.indexOf('heungkuk') >= 0) return 'heungkuk';
+    return '';
+  }
+
+  /* 목록 한 건을 화면이 쓰는 모양으로 맞춘다.
+     Apps Script 가 insurer 를 안 줘도 folder 이름에서 회사를 알아내
+     회사 배지와 회사 필터가 미니앱과 똑같이 뜨게 한다. */
+  function normalizeListFiles(files) {
+    var out = [];
+    (files || []).forEach(function (f) {
+      if (!f || typeof f !== 'object') return;
+      var o = {};
+      for (var k in f) { if (Object.prototype.hasOwnProperty.call(f, k)) o[k] = f[k]; }
+      var ins = String(o.insurer || '').toLowerCase().replace(/[^a-z]/g, '');
+      if (!ins && o.folder) ins = Core.detectInsurer(o.folder) || folderInsurer(o.folder);
+      o.insurer = ins;
+      o.insurerLabel = o.insurerLabel || Core.formLabel(ins) || '';
+      out.push(o);
+    });
+    return out;
+  }
+
   async function loadFileList() {
     if (state.mode === 'mini') { await refreshMini(true, false); return; }
     var url = (state.folderUrl || $('#inAppsUrl').value || '').trim();
@@ -1283,7 +1327,10 @@
     try {
       var data = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=list');
       if (!data || data.ok !== true) throw new Error((data && data.error) || '응답을 읽지 못했습니다.');
-      state.folderFiles = data.files || [];
+      state.folderFiles = normalizeListFiles(data.files);
+      state.insurerTabs = data.insurers || [];
+      state.folderName = data.folder || state.folderName || '';
+      state.listNote = data.note || '';
       renderFolderList();
     } catch (e) {
       box.innerHTML = '<div class="empty">목록을 불러오지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') +
@@ -1338,7 +1385,13 @@
     if (badge) badge.textContent = (all.length - sentCount) + '건 대기';
     if (state.mode === 'mini') miniShell();
     renderFilterTabs(all);
-    if (!all.length) { box.innerHTML = '<div class="empty">폴더에 PDF가 없습니다.</div>'; return; }
+    if (!all.length) {
+      box.innerHTML = '<div class="empty">' +
+        escapeHtml(state.listNote || '폴더에 PDF가 없습니다.') +
+        (state.listNote ? '' : '<br><span style="color:#93a1b4">구글 드라이브 ‘가설동’ 폴더에 동의서 PDF를 넣어 주세요.</span>') +
+        '</div>';
+      return;
+    }
     var pool = state.filter ? all.filter(function (f) { return (f.insurer || '') === state.filter; }) : all;
     var rows = state.showSent ? pool : pool.filter(function (f) { return !isSent(f); });
     box.innerHTML = '';
@@ -1358,7 +1411,7 @@
         '<span class="nm">' + insBadge(f) + escapeHtml(f.name || '') + (sent ? '<span class="sentbadge">발송 완료</span>' : '') +
         (f.driveDeleted ? '<span class="sentbadge kept">사본 보관중</span>' : '') +
         (f.synced === false ? '<span class="sentbadge" style="background:#fff3e5;color:#b4520d">받는 중</span>' : '') + '</span>' +
-        '<span class="dt">' + escapeHtml(f.updatedText || '') + (f.size ? ' · ' + Math.round(f.size / 1024) + 'KB' : '') + '</span>' +
+        '<span class="dt">' + (!f.insurer && f.folder ? escapeHtml(f.folder) + ' 폴더 · ' : '') + escapeHtml(f.updatedText || '') + (f.size ? ' · ' + Math.round(f.size / 1024) + 'KB' : '') + '</span>' +
         '</span>' +
         '<button type="button" class="go">작성하기</button>' +
         '<button type="button" class="markbtn">' + (sent ? '되돌리기' : '발송 완료') + '</button>' +
@@ -1501,6 +1554,7 @@
     var p = params();
     var apps = (p.get('apps') || p.get('folderUrl') || p.get('folder') || '').trim();
     if (apps) {
+      state.mode = 'apps';
       state.folderUrl = apps;
       $('#inAppsUrl').value = apps;
       try { localStorage.setItem(LS_FOLDER, apps); } catch (e) { }
