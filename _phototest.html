@@ -17,7 +17,7 @@
 <body>
 <div id="meta">loading…</div>
 <div id="out"></div>
-<script src="crop.js"></script>
+<script>document.write('<script src="crop.js?v=' + Date.now() + '"><\/script>');</script>
 <script>
   // 1800px 기준 영역(앱 결과 크기와 같게)
   var REGIONS = [
