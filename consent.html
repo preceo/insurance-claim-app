@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-wide>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
-<title>KB 가설동 동의서 · 클레임메이트</title>
+<title>가설동 동의서</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>" />
 <style>
   :root{
@@ -161,7 +161,10 @@
     display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff7f1;border:1px solid #ffd9c0;
     border-radius:12px;padding:12px 13px
   }
-  .faxbox .n{font-size:19px;font-weight:800;letter-spacing:.3px;color:#b4520d}
+  .faxbox .n{
+    font-size:19px;font-weight:800;letter-spacing:.3px;color:#b4520d;
+    user-select:text;-webkit-user-select:text
+  }
   .faxbox small{display:block;font-size:11.5px;color:#a2683f}
   .bottombar{
     position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(255,255,255,.97);
@@ -192,18 +195,18 @@
   .filelist{display:flex;flex-direction:column;gap:8px;margin-top:12px;max-height:46vh;overflow:auto}
   .fileitem{
     display:flex;align-items:center;gap:8px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;
-    background:#fff;text-align:left;width:100%;font:inherit;color:inherit
+    background:#fff;text-align:left;width:100%;font:inherit;color:inherit;flex-wrap:wrap
   }
   .fileitem.sent{background:#fafbfd;opacity:.72}
   .fileitem .nmbt{
-    all:unset;flex:1;min-width:0;cursor:pointer;display:block
+    all:unset;flex:1 1 100%;min-width:0;cursor:pointer;display:block
   }
   .fileitem .nm{
     display:block;font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
   }
   .fileitem .dt{display:block;font-size:11.5px;color:var(--sub);margin-top:2px}
   .fileitem .go{
-    flex:0 0 auto;border:0;border-radius:10px;background:var(--kb);color:#fff;font-size:12.5px;font-weight:800;
+    flex:0 0 auto;margin-left:auto;border:0;border-radius:10px;background:var(--kb);color:#fff;font-size:12.5px;font-weight:800;
     padding:10px 12px;cursor:pointer;letter-spacing:-.2px
   }
   .fileitem .go:active{background:var(--kb2)}
@@ -211,11 +214,51 @@
     flex:0 0 auto;border:1px solid #dfe6ef;border-radius:10px;background:#fff;color:#5d6b7d;
     font-size:11.5px;font-weight:700;padding:9px 9px;cursor:pointer
   }
+  .fileitem .del{
+    flex:0 0 auto;width:30px;height:30px;padding:0;border:1px solid #e6ebf2;border-radius:10px;background:#fff;
+    color:#96a1b0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer
+  }
+  .fileitem .del:active{background:#fdecea;color:var(--danger);border-color:#f3c9c4}
+  .btn.danger{background:var(--danger)}
+  .btn.danger:active{background:#a33024}
+  #confirmSub{white-space:pre-line}
   .sentbadge{
     display:inline-block;margin-left:6px;padding:1px 6px;border-radius:99px;background:#eef2f8;color:#6b7a8c;
     font-size:10.5px;font-weight:700;vertical-align:1px
   }
   .senttoggle{display:block;margin:10px auto 0}
+  .sentbadge.kept{background:#eef7f2;color:#2c6b55}
+  /* 회사 배지 · 회사별 필터 */
+  .insbadge{
+    display:inline-block;margin-right:6px;padding:1px 6px;border-radius:5px;background:#eef2f8;color:#41536b;
+    font-size:10.5px;font-weight:800;vertical-align:1px;letter-spacing:-.2px
+  }
+  .insbadge.kb{background:#fff0e6;color:#b4520d}
+  .insbadge.meritz{background:#fdeaea;color:#a32020}
+  .insbadge.samsung{background:#e8f0fe;color:#1c4f9c}
+  .insbadge.hyundai{background:#eaf6ef;color:#1d7350}
+  /* 여러 사람분(DB 4쪽) — 사람 칸 */
+  .prow{display:flex;align-items:center;gap:7px;padding:8px 0;border-bottom:1px dashed #e7ecf3}
+  .prow:last-child{border-bottom:0}
+  .prow .pg{flex:0 0 auto;font-size:11px;font-weight:800;color:#8a94a3;width:42px}
+  .prow input.pname{
+    flex:1;min-width:0;padding:9px 10px;border:1px solid #ccd7e5;border-radius:10px;font-size:14.5px;font-weight:700;
+    color:var(--ink);background:#fff
+  }
+  .prow .ptag{flex:0 0 auto;padding:2px 7px;border-radius:99px;background:#fff0e6;color:#b4520d;font-size:10.5px;font-weight:800}
+  .prow .pguard{flex:0 0 auto;font-size:11.5px;color:#5d6b7d}
+  .filtrow{display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;margin:0 -2px}
+  .filtrow::-webkit-scrollbar{display:none}
+  .chip{
+    flex:0 0 auto;border:1px solid #dce4ee;background:#fff;color:#5d6b7d;border-radius:99px;
+    padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit
+  }
+  .chip.on{background:var(--navy);border-color:var(--navy);color:#fff}
+  .notice{
+    margin:12px 0 0;padding:12px 13px;border-radius:12px;background:#fff6f3;border:1px solid #f6d5c9;
+    color:#8a3320;font-size:12.5px;line-height:1.5
+  }
+  .notice b{font-weight:800}
   .empty{color:var(--sub);font-size:12.5px;text-align:center;padding:14px 0}
   .badge{display:inline-block;padding:2px 7px;border-radius:99px;background:#eaf1fb;color:#2a5a92;font-size:11px;font-weight:700;margin-left:6px;vertical-align:1px}
   .ver{font-size:11px;color:#93a1b4;text-align:center;padding:6px 0 2px}
@@ -228,13 +271,14 @@
 
 <header class="topbar">
   <div class="brand">
-    <span class="brand-mark">KB</span>
+    <span class="brand-mark" id="brandMark" style="font-size:11px">4사</span>
     <div class="brand-text">
       <strong>가설동 동의서</strong>
-      <span>날짜 자동 · 서명 → 모바일팩스</span>
+      <span>KB·메리츠·삼성·DB · 체크·서명 자동 → 모바일팩스</span>
     </div>
   </div>
   <div class="top-actions">
+    <button id="btnTopBack" class="btn sm hidden" style="background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.28);height:36px;padding:0 11px" title="목록으로 돌아가기">← 목록</button>
     <button id="btnFolder" class="icon-btn" title="구글 드라이브 가설동 폴더">📁</button>
     <button id="btnHelp" class="icon-btn" title="사용 안내">?</button>
   </div>
@@ -247,8 +291,14 @@
     <h2><span class="n">1</span>가설동 동의서 <span class="badge" id="fileCountBadge">불러오는 중</span></h2>
     <p class="sub" id="filesSub">아직 보내지 않은 동의서입니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다.</p>
 
+    <div class="filtrow hidden" id="filterRow"></div>
+
     <div id="autoNote" class="autonote hidden"></div>
     <div class="list" id="folderList"></div>
+    <div class="row hidden" id="miniRetryRow" style="margin-top:10px">
+      <button class="btn line" id="btnMiniRetry">🔄 드라이브 목록 다시 불러오기</button>
+    </div>
+    <a id="syncAsk" class="btn line hidden" style="margin-top:10px" href="prompt:가설동 새 서류를 ‘가설동 동의서’ 앱에 내려받아 줘">이 서류 지금 받기 (헤니에게 요청)</a>
 
     <div class="row" style="margin-top:12px">
       <button class="btn line" id="btnPickFile">📄 PDF 파일 직접 선택</button>
@@ -260,7 +310,7 @@
   <!-- 2. 동의서 작성 -->
   <section class="card hidden" id="cardWrite">
     <h2><span class="n">2</span>동의서 작성 <span class="badge" id="writeBadge">오늘 날짜 · 동의함 자동</span></h2>
-    <p class="sub">3쪽 표의 <b>성명·서명(인)</b> 칸에 들어갑니다. 손가락으로 서명하고 <b>공유(모바일팩스)</b>를 누르세요.</p>
+    <p class="sub">서명표의 <b>성명·서명(인)</b> 칸에 들어갑니다. 손가락으로 서명하고 <b>공유(모바일팩스)</b>를 누르세요.</p>
 
     <div id="loadedBar" class="filebar">
       <span class="ic">📄</span>
@@ -269,11 +319,22 @@
     </div>
 
     <dl class="facts" id="facts">
+      <dt>회사</dt><dd id="factInsurer">-</dd>
       <dt>고객명</dt><dd id="factName">-</dd>
       <dt>작성일</dt><dd id="factDate">-</dd>
     </dl>
 
-    <div class="datebox">
+    <div class="notice hidden" id="unsupportedBox"><span id="unsupportedText"></span></div>
+
+    <div id="writeTools">
+
+    <div id="peopleBox" class="hidden" style="margin-top:12px">
+      <div class="secrow" style="margin-top:0"><b>서명할 사람</b></div>
+      <div id="peopleList"></div>
+      <p class="sub" id="peopleNote" style="margin:8px 0 0"></p>
+    </div>
+
+    <div class="datebox" id="dateBox">
       <span class="pre">20</span>
       <input id="inYear" inputmode="numeric" maxlength="2" aria-label="연도 두 자리" />
       <span>년</span>
@@ -283,10 +344,11 @@
       <span>일</span>
       <button class="linkbtn" id="btnToday" style="margin-left:auto">오늘 날짜</button>
     </div>
+    <p class="sub hidden" id="dateNote" style="margin:8px 0 0"></p>
 
     <div class="padwrap">
       <div class="padtop">
-        <div class="who">동의자 서명 <small>서명(인)</small></div>
+        <div class="who" id="signerWho">동의자 서명 <small>서명(인)</small></div>
         <div class="btns">
           <button class="linkbtn" id="btnTypeName">이름으로 대신</button>
           <button class="linkbtn" id="btnClearSigner">지우기</button>
@@ -298,7 +360,7 @@
       </div>
     </div>
 
-    <label class="mini-toggle">
+    <label class="mini-toggle" id="guardianToggle">
       <input type="checkbox" id="chkGuardian" />
       <span>만 14세 미만 — 법정대리인(친권자) 서명</span>
     </label>
@@ -328,7 +390,7 @@
     <div class="secrow" style="margin-top:18px"><b>보내기</b></div>
     <div class="faxbox" >
       <div>
-        <small>모바일팩스 수신번호</small>
+        <small>모바일팩스 수신번호 · 길게 눌러 복사</small>
         <div class="n" id="faxShow">0505-136-4945</div>
       </div>
       <button class="btn sm line" id="btnFaxCopy">복사</button>
@@ -343,15 +405,21 @@
       <button class="btn line" id="btnDownload">다운로드</button>
     </div>
 
-    <div class="previewbox hidden" id="previewBox">
-      <iframe id="previewFrame" title="완성본 미리보기"></iframe>
+    <div class="previewbox hidden" id="previewBox" style="height:auto;border:1px solid var(--line);border-radius:12px;background:#eef2f7">
+      <div id="previewPages" style="display:flex;flex-direction:column;gap:8px;padding:10px;max-height:72vh;overflow-y:auto"></div>
     </div>
+    <p class="sub hidden" id="previewHint" style="margin:8px 0 0">미리보기 창 안에서 아래로 내려 3쪽 서명·날짜를 확인하세요.</p>
+    </div>
+
+    <!-- 공유 시트용 앵커: 완성본이 준비되면 href 에 blob 이 걸린다 -->
+    <a id="shareAnchor" class="btn primary hidden" download style="margin-top:12px">📠 공유 시트 열기 (PDF)</a>
   </section>
 
-  <div class="ver">consent v1.1.0 · 클레임메이트 · 폴더 목록에서 바로 작성</div>
+  <div class="ver" id="verLine">가설동 동의서 v2.2.0 · KB손보 · 메리츠 · 삼성화재 · DB손보</div>
 </main>
 
 <div class="bottombar hidden" id="bottomBar">
+  <button class="btn line" id="btnBottomBack" style="flex:0 0 auto;width:auto;padding:13px 14px">← 목록</button>
   <button class="btn ghost" id="btnMake">완성본 만들기</button>
   <button class="btn primary" id="btnShare">📠 공유(모바일팩스)</button>
 </div>
@@ -360,13 +428,23 @@
 <div class="sheet" id="sheetFolder">
   <div class="panel">
     <h3>구글 드라이브 ‘가설동’ 폴더</h3>
-    <p>한 번만 연결해 두면 첫 화면에 ‘가설동’ 폴더의 동의서 목록이 자동으로 뜹니다.</p>
-    <div class="field" style="margin-top:0">
+    <div id="miniFolderBox" class="hidden">
+      <div class="filebar" style="margin:10px 0 0">
+        <span class="ic">☁️</span>
+        <div class="t"><b>드라이브 ‘가설동’ 폴더에 연결됨</b><span id="miniFolderMeta">PDF 0건</span></div>
+      </div>
+      <p class="sub" style="margin:10px 0 0">이 미니앱이 ‘가설동’ 폴더와 그 아래 회사별 폴더를 직접 읽습니다. 넣을 주소가 없습니다.</p>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ghost" id="btnMiniRefresh">목록 새로고침</button>
+      </div>
+    </div>
+    <p id="appsFolderDesc">한 번만 연결해 두면 첫 화면에 ‘가설동’ 폴더의 동의서 목록이 자동으로 뜹니다.</p>
+    <div class="field" id="appsUrlBox" style="margin-top:0">
       <label for="inAppsUrl">Apps Script 웹앱 URL (…/exec)</label>
       <input id="inAppsUrl" placeholder="https://script.google.com/macros/s/.../exec" inputmode="url" />
       <div class="hint">비워 두어도 PDF 파일 선택으로 바로 쓸 수 있습니다.</div>
     </div>
-    <div class="row" style="margin-top:12px">
+    <div class="row" id="appsUrlRow" style="margin-top:12px">
       <button class="btn line" id="btnFolderSave">저장</button>
       <button class="btn ghost" id="btnFolderList">목록 새로고침</button>
     </div>
@@ -376,16 +454,45 @@
   </div>
 </div>
 
+<!-- 이름 입력 시트 (window.prompt 대신) -->
+<div class="sheet" id="sheetAsk">
+  <div class="panel">
+    <h3 id="askTitle">이름 입력</h3>
+    <p id="askSub">서명에 넣을 이름을 적어 주세요.</p>
+    <div class="field" style="margin-top:0">
+      <input id="askInput" type="text" autocomplete="off" autocapitalize="off" placeholder="예: 김영희" />
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn line" id="askCancel">취소</button>
+      <button class="btn primary" id="askOk">확인</button>
+    </div>
+  </div>
+</div>
+
+<!-- 확인 시트 (window.confirm 대신) -->
+<div class="sheet" id="sheetConfirm">
+  <div class="panel">
+    <h3 id="confirmTitle">목록에서 지울까요?</h3>
+    <p id="confirmSub"></p>
+    <div class="row" style="margin-top:12px">
+      <button class="btn line" id="confirmCancel">취소</button>
+      <button class="btn danger" id="confirmOk">지우기</button>
+    </div>
+  </div>
+</div>
+
 <!-- 안내 시트 -->
 <div class="sheet" id="sheetHelp">
   <div class="panel">
     <h3>사용 순서</h3>
     <ol class="steps">
-      <li>앱을 열면 <b>가설동 폴더의 미발송 동의서 목록</b>이 뜽니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다. (📁 로 폴더를 한 번 연결)</li>
-      <li>동의함 9곳과 오늘 날짜는 <b>자동으로 채워집니다</b>. 필요하면 날짜만 고칠 수 있습니다.</li>
-      <li>3쪽 <b>동의자 서명(인)</b> 칸에 손가락으로 서명합니다. 만 14세 미만이면 법정대리인 이름을 적고 <b>이름으로 대신</b>을 누르거나 직접 서명합니다.</li>
+      <li>앱을 열면 <b>가설동 폴더(KB손보·메리츠·삼성화재·현대해상)의 미발송 동의서 목록</b>이 회사 배지와 함께 뜹니다. 회사 탭으로 걸러 볼 수 있습니다.</li>
+      <li><b>작성하기</b>를 누르면 그 회사 양식에 맞춰 <b>동의함 전부 체크 + 오늘 날짜 + 고객명</b>이 자동으로 들어갑니다. 날짜는 필요하면 고칠 수 있습니다.</li>
+      <li>서명표의 <b>동의자 서명(인)</b> 칸에 손가락으로 서명하거나 <b>이름으로 대신</b>을 누릅니다. 만 14세 미만이면 법정대리인 이름을 적고 서명합니다.</li>
+      <li><b>DB손보</b>는 서류에 따라 2쪽(한 사람) 또는 4쪽(두 사람분 합본)입니다. 4쪽이면 사람 칸에 두 이름이 뜨고, 미성년 칸에는 법정대리인 이름·서명까지 함께 들어갑니다.</li>
       <li><b>공유(모바일팩스)</b> → 팩스번호가 복사됩니다 → 모바일팩스 앱에서 PDF를 고르고 번호를 붙여넣어 전송.</li>
       <li>보낸 서류는 목록에서 사라집니다. 재발송이 필요하면 <b>완료됨 보기</b>에서 다시 꺼내세요.</li>
+      <li>현대해상·롯데손보 등 아직 좌표를 준비하지 않은 회사는 <b>자동 기입 없이 안내만</b> 나옵니다. 그 양식이 필요하면 헤니에게 추가를 맡기세요.</li>
     </ol>
     <p>* 완성된 PDF는 이 기기 밖으로 저절로 저장되지 않습니다. 공유·다운로드한 파일만 남습니다.</p>
     <div class="row" style="margin-top:8px">
@@ -398,7 +505,8 @@
 
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
-<script src="consent-core.js?v=1.1.0"></script>
-<script src="consent.js?v=1.1.0"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="consent-core.js?v=2.2.0"></script>
+<script src="consent.js?v=2.2.0"></script>
 </body>
 </html>

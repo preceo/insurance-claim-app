@@ -1,7 +1,31 @@
 /* ============================================================
-   KB 가설동 동의서 — 화면 로직 (v1.1.0)
-   체크·날짜·서명을 넣어 완성 PDF를 만들고 모바일팩스로 넘긴다.
+   가설동 동의서 — 화면 로직 (v2.2.0)
+   KB손보 · 메리츠 · 삼성화재 · DB손보 4개사. 체크·날짜·성명·서명을 넣어
+   완성 PDF를 만들고 모바일팩스로 넘긴다.
    실제 PDF 그리기는 consent-core.js 가 맡는다(로컬 테스트와 같은 코드).
+
+   v2.2.0
+   · DB손보 양식 추가. 4쪽짜리는 두 사람분 합본이라 서명표가 2쪽·4쪽에
+     하나씩 있다 — 사람마다 이름을 넣고, 미성년 칸은 법정대리인 이름·서명을
+     함께 넣는다. 작성일은 서류에 인쇄된 날짜를 쓴다.
+   · 회사별 기본 팩스번호(KB 0505-136-4945 · 메리츠 0505-048-1000 ·
+     삼성 0505-166-1001 · DB 0505-180-7015)를 서류 글자에서 못 찾을 때 쓴다.
+
+   v2.0.0 (미니앱) 변경점
+   · 드라이브 '가설동' 아래 회사별 폴더(KB손보·메리츠·삼성화재·현대해상)를 함께 읽는다.
+     목록에 회사 배지와 회사별 필터 탭을 붙였다.
+   · 파일을 열면 그 회사 양식 좌표로 동의함 전부 체크 + 오늘 날짜 + 고객명이 자동으로 들어간다.
+     서명은 지금처럼 '이름으로 대신' 또는 손글씨.
+   · 파일명(20261206_박정호_삼성화재_가설동.pdf)에서도 고객명을 뽑는다.
+   · 지원하지 않는 회사(현대해상 등)는 안내만 하고 자동 기입하지 않는다.
+   v1.3.0 (미니앱) 변경점
+   · 드라이브에서 원본을 지워도 내려받은 사본이 있으면 목록에 계속 남는다(사본 보관중 표시).
+   · 목록 카드마다 지우기(휴지통) 버튼 — 인앱 확인창 뒤 api/delete 로 목록에서만 정리한다.
+   v1.2.0 (미니앱) 변경점
+   · 백엔드(app.py)가 있으면 구글 드라이브 '가설동' 폴더를 직접 읽는다
+     (api/files · api/file). Apps Script 주소 없이 열자마자 목록이 뜬다.
+   · window.prompt 대신 앱 안 시트로 이름을 받는다.
+   · 공유는 <a download> + blob 클릭으로 폰 공유 시트를 연다.
    ============================================================ */
 (function () {
   'use strict';
@@ -16,10 +40,14 @@
   var DEFAULT_FAX = '0505-136-4945';
 
   var state = {
+    mode: '',            // 'mini' | 'apps' | ''
+    sections: [],        // 여러 사람분 양식(DB 4쪽) — [{name, minor, page}]
+    printedDate: '',     // 서류에 인쇄된 작성일
     srcBytes: null,
     fileName: '',
     pageCount: 0,
     name: '',
+    nameFill: false,     // 양식 성명란이 비어 있어 고객명을 직접 찍어야 하는지
     fax: DEFAULT_FAX,
     boxes: {},
     date: Core.todayParts(),
@@ -28,6 +56,12 @@
     usingName: { signer: false, guardian1: false, guardian2: false },
     gname: { guardian1: '' },
     guardian: false,
+    insurer: '',         // 'kb' | 'meritz' | 'samsung' | 'hyundai' | ''
+    insurerLabel: '',
+    insurerGuess: false, // 회사 폴더가 아니라 파일명/기본값으로 짐작한 것
+    unsupported: false,  // 좌표가 없는 회사 — 자동 기입하지 않는다
+    filter: '',          // 목록 회사 필터 ('' = 전체)
+    insurerTabs: [],     // [{key,label,count}]
     blob: null,
     blobKey: '',
     folderUrl: '',
@@ -36,10 +70,25 @@
     fileId: '',
     loading: false
   };
-  Core.FORM.boxes.forEach(function (b) { state.boxes[b.id] = true; });
+  function resetBoxes() {
+    var f = Core.formOf(state.insurer) || Core.FORMS[Core.DEFAULT_FORM];
+    state.boxes = {};
+    (f.boxes || []).forEach(function (b) { state.boxes[b.id] = true; });
+    /* 4쪽 합본이면 두 번째 사람 몫 네모도 함께 켠다 */
+    if (state.sections && state.sections.length > 1) {
+      (Core.FORMS.db.boxes || []).forEach(function (b) { state.boxes[b.id] = true; });
+    }
+  }
+  state.insurer = Core.DEFAULT_FORM;
+  state.insurerLabel = Core.formLabel(state.insurer);
+  resetBoxes();
 
   var fontBytesCache = null;
   var previewUrl = null;
+  var shareUrl = null;
+  var prebuildTimer = null;
+  var askCb = null;
+  var confirmCb = null;
 
   /* ---------------- 공용 UI ---------------- */
   var toastTimer = null;
@@ -84,17 +133,52 @@
     for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------------- 앱 안 이름 입력 시트 ---------------- */
+  function askText(title, sub, placeholder, value, cb) {
+    $('#askTitle').textContent = title;
+    $('#askSub').textContent = sub;
+    $('#askInput').placeholder = placeholder || '';
+    $('#askInput').value = value || '';
+    askCb = cb;
+    $('#sheetAsk').classList.add('show');
+    setTimeout(function () { try { $('#askInput').focus(); } catch (e) { } }, 90);
+  }
+  function closeAsk() { $('#sheetAsk').classList.remove('show'); askCb = null; }
+
+  /* ---------------- 앱 안 확인창 (window.confirm 대신) ---------------- */
+  function askConfirm(title, sub, okText, cb) {
+    $('#confirmTitle').textContent = title;
+    $('#confirmSub').textContent = sub || '';
+    $('#confirmOk').textContent = okText || '지우기';
+    confirmCb = cb;
+    $('#sheetConfirm').classList.add('show');
+  }
+  function closeConfirm() { $('#sheetConfirm').classList.remove('show'); confirmCb = null; }
 
   /* ---------------- 화면 전환 ---------------- */
   function showFiles() {
     show($('#cardFiles'), true);
     show($('#cardWrite'), false);
     show($('#bottomBar'), false);
+    show($('#btnTopBack'), false);
   }
   function showWrite() {
     show($('#cardFiles'), false);
     show($('#cardWrite'), true);
     show($('#bottomBar'), true);
+    show($('#btnTopBack'), true);
+    try { window.scrollTo(0, 0); } catch (e) { }
+    try {
+      if (!history.state || history.state.view !== 'write') {
+        history.pushState({ view: 'write' }, '');
+      }
+    } catch (e) { }
   }
 
   function syncDateInputs() {
@@ -109,7 +193,8 @@
     $('#inYear').value = y; $('#inMonth').value = m; $('#inDay').value = d;
     state.date = { year: y, month: m, day: d };
     state.dateOn = !!(y && m && d);
-    state.blobKey = '';
+    changed();
+    updateFactDate();
   }
 
   /* ---------------- 서명 패드 ---------------- */
@@ -129,7 +214,7 @@
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#12233a';
-      ctx.lineWidth = 3.0 * dpr;
+      ctx.lineWidth = (key === 'guardian1' ? 5.8 : 3.2) * dpr;
       if (prev) drawImage(prev);
     }
     function drawImage(dataUrl) {
@@ -150,8 +235,7 @@
       };
     }
     function dot(p) {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, ctx.lineWidth / 2, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(p.x, p.y, ctx.lineWidth / 2, 0, Math.PI * 2);
       ctx.fillStyle = '#12233a';
       ctx.fill();
     }
@@ -163,6 +247,7 @@
       if (state.usingName[key]) {
         // '이름으로 대신' 미리보기가 그려진 캔버스에 직접 쓰기 시작하면 미리보기를 걷어낸다
         state.usingName[key] = false;
+        state.sig[key] = null;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
@@ -207,7 +292,7 @@
           }
         }
       }
-      if (maxX < 0) { state.sig[key] = null; return; }
+      if (maxX < 0) { state.sig[key] = null; changed(); return; }
       var pad = Math.round(6 * dpr);
       minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
       maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
@@ -225,7 +310,7 @@
       octx.putImageData(id, 0, 0);
       state.sig[key] = out.toDataURL('image/png');
       state.usingName[key] = false;
-      state.blobKey = '';
+      changed();
     }
 
     function clear() {
@@ -233,9 +318,9 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       state.sig[key] = null;
       state.usingName[key] = false;
-      state.blobKey = '';
       canvas.classList.remove('signed');
       if (hint) hint.style.display = '';
+      changed();
     }
 
     function previewName(text) {
@@ -247,17 +332,113 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(text || ''), canvas.width / 2, canvas.height * 0.52);
+      state.sig[key] = textToPngDataUrl(text);
+      state.usingName[key] = true;
       if (hint) hint.style.display = 'none';
       canvas.classList.add('signed');
+      changed();
     }
 
     resize();
     return { resize: resize, clear: clear, previewName: previewName, key: key };
   }
 
+  function textToPngDataUrl(text, opts) {
+    var t = String(text || '').trim();
+    if (!t) return null;
+    opts = opts || {};
+    var weight = opts.weight || '500';
+    var color = opts.color || '#12233a';
+    var c = document.createElement('canvas');
+    var fontPx = 64;
+    c.width = Math.max(240, t.length * fontPx + 80);
+    c.height = 140;
+    var g = c.getContext('2d');
+    g.fillStyle = color;
+    g.font = weight + ' ' + fontPx + 'px "Noto Sans KR",-apple-system,"Malgun Gothic",sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(t, c.width / 2, c.height / 2);
+    var img = g.getImageData(0, 0, c.width, c.height);
+    var d = img.data;
+    var minX = c.width, minY = c.height, maxX = -1, maxY = -1;
+    for (var y = 0; y < c.height; y++) {
+      for (var x = 0; x < c.width; x++) {
+        if (d[(y * c.width + x) * 4 + 3] > 12) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;
+    var pad = 8;
+    minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+    maxX = Math.min(c.width - 1, maxX + pad); maxY = Math.min(c.height - 1, maxY + pad);
+    var cw = maxX - minX + 1, ch = maxY - minY + 1;
+    var out = document.createElement('canvas');
+    out.width = cw; out.height = ch;
+    out.getContext('2d').drawImage(c, minX, minY, cw, ch, 0, 0, cw, ch);
+    return out.toDataURL('image/png');
+  }
+
   var pads = {};
 
+  /* ---------------- 완성본 미리 만들기 ----------------
+     공유 버튼을 누른 그 순간에 <a download> 를 눌러야 폰 공유 시트가 열린다.
+     그래서 서명·날짜가 바뀌면 조용히 PDF 를 만들어 두고 href 에 걸어 둔다. */
+  function changed() {
+    state.blob = null;
+    state.blobKey = '';
+    schedulePrebuild();
+  }
+  function schedulePrebuild() {
+    clearTimeout(prebuildTimer);
+    prebuildTimer = setTimeout(function () {
+      if (!state.srcBytes) return;
+      buildBlob().then(function (blob) { setShareAnchor(blob); }).catch(function () { });
+    }, 650);
+  }
+  function setShareAnchor(blob) {
+    var a = $('#shareAnchor');
+    if (!a) return;
+    if (shareUrl) { try { URL.revokeObjectURL(shareUrl); } catch (e) { } }
+    shareUrl = URL.createObjectURL(blob);
+    a.href = shareUrl;
+    a.download = pdfFileName();
+    show(a, true);
+  }
+
   /* ---------------- PDF 불러오기 ---------------- */
+  /* 회사 정하기: 회사 폴더에서 온 서류는 폴더가 정답, 루트/직접 선택은 PDF 글자로 확인 */
+  function resolveInsurer(info, opts) {
+    var detected = (info && info.insurer) || '';
+    var fromOpt = String((opts && opts.insurer) || '').toLowerCase();
+    var guess = !!(opts && opts.insurerGuess);
+    if (fromOpt && !guess) return { key: fromOpt, guess: false };
+    if (detected) return { key: detected, guess: false };
+    if (fromOpt) return { key: fromOpt, guess: true };
+    return { key: Core.DEFAULT_FORM, guess: true, unknown: true };
+  }
+
+  function setInsurer(key) {
+    state.insurer = key || '';
+    state.insurerLabel = Core.formLabel(state.insurer) || '';
+    var form = Core.formOf(state.insurer);
+    state.unsupported = !form;
+    if (form) resetBoxes();
+    var mark = $('#brandMark');
+    if (mark) mark.textContent = form ? form.label : (state.insurerLabel || '4사');
+  }
+
+  function showUnsupported() {
+    var label = state.insurerLabel || '이 회사';
+    $('#unsupportedText').innerHTML = '<b>' + escapeHtml(label) + '</b> 양식은 아직 자동 기입(동의함 체크·날짜·서명)을 준비하지 못했습니다.' +
+      '<br>드라이브 원본을 열어 직접 작성해 주시고, 필요하면 헤니에게 이 양식 추가를 맡겨 주세요.';
+    show($('#unsupportedBox'), true);
+    show($('#writeTools'), false);
+    show($('#bottomBar'), false);
+  }
+
   async function loadPdfBytes(bytes, fileName, opts) {
     opts = opts || {};
     if (!bytes || bytes.length < 1000) { toast('PDF 파일이 비어 있습니다.'); return; }
@@ -267,10 +448,16 @@
     state.fileName = fileName || '가설동 동의서.pdf';
     state.fileId = (opts.fileId || '').trim();
     state.blob = null; state.blobKey = '';
-    var info = { name: '', fax: '', text: '' };
+    var info = { name: '', fax: '', text: '', insurer: '' };
     try { info = await Core.extractInfo(bytes); } catch (e) { /* 추출 실패해도 진행 */ }
-    state.name = info.name || '';
-    state.fax = info.fax || localStorage.getItem(LS_FAX) || DEFAULT_FAX;
+
+    /* 회사 · 쪽수 */
+    var who = resolveInsurer(info, opts);
+    setInsurer(who.key);
+    state.insurerGuess = who.guess;
+    if (state.unsupported && !state.insurerLabel) state.insurerLabel = '알 수 없는';
+    var form0 = Core.formOf(state.insurer);
+
     var pages = 0;
     try {
       var doc = await window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -278,98 +465,320 @@
     } catch (e) { pages = 3; }
     state.pageCount = pages;
 
+    /* 사람 목록 — DB손보 4쪽은 두 사람분 합본이라 서명표가 2쪽·4쪽에 하나씩 있다.
+       이름은 PDF의 '○○고객님 (미성년)' 줄에서, 없으면 파일명에서 가져온다. */
+    var ppl = (info.people || []).slice();
+    var fileNameNames = (String(state.fileName || '').replace(/\.pdf$/i, '').match(/[가-힣]{2,5}/g) || []);
+    state.sections = [];
+    if (form0 && form0.sections && pages >= 4) {
+      var nSec = Math.min(2, form0.sections.length);
+      for (var si = 0; si < nSec; si++) {
+        var pr = ppl[si] || {};
+        state.sections.push({
+          name: pr.name || fileNameNames[si] || '',
+          minor: !!pr.minor,
+          page: form0.sections[si].page
+        });
+      }
+    }
+    var adultSec = state.sections.filter(function (s) { return !s.minor && s.name; })[0];
+    state.name = (adultSec && adultSec.name) || info.name || Core.nameFromFileName(state.fileName) || '';
+    var nameInText = !!(state.name && info.text && info.text.indexOf(state.name) >= 0);
+    var alwaysName = !!(form0 && form0.sign && form0.sign.signer && form0.sign.signer.nameBox && form0.sign.signer.nameBox.alwaysFill);
+    /* 이름을 찍을 성명칸을 아는 양식(KB/삼성)에서 고객명을 자동 기입한다 */
+    state.nameFill = state.sections.length > 1 ? false
+      : (alwaysName ? !!state.name : (!!(form0 && form0.nameFill) && !info.name && !!state.name && !nameInText));
+    state.fax = info.fax || (form0 && form0.fax) || localStorage.getItem(LS_FAX) || DEFAULT_FAX;
+    state.printedDate = info.printedDate || '';
+    state.date = Core.todayParts();
+    state.dateOn = !!(form0 && form0.date);
+    syncDateInputs();
+    if ($('#dateBox')) show($('#dateBox'), state.dateOn);
+    if ($('#dateNote')) {
+      show($('#dateNote'), !state.dateOn);
+      if (!state.dateOn) $('#dateNote').textContent = '작성일은 서류에 인쇄돼 있습니다' + (state.printedDate ? ' — ' + state.printedDate : '') + '.';
+    }
+
     $('#loadedName').textContent = state.fileName;
-    var meta = (state.name ? state.name + ' · ' : '') + pages + '쪽';
+    var form = Core.formOf(state.insurer);
+    var nameShow = state.sections.length > 1
+      ? state.sections.map(function (s) { return s.name || '?'; }).join(', ')
+      : state.name;
+    var meta = [state.insurerLabel, nameShow, pages + '쪽'].filter(Boolean).join(' · ');
     if (isSent({ id: state.fileId, name: state.fileName })) meta += ' · 발송 완료';
     $('#loadedMeta').textContent = meta;
-    $('#factName').textContent = state.name || '(자동 추출 실패 — 이름으로 서명할 때 직접 입력)';
+    $('#factName').textContent = nameShow || '(자동 추출 실패 — 이름으로 서명할 때 직접 입력)';
+    var factIns = $('#factInsurer');
+    if (factIns) factIns.textContent = (state.insurerLabel || '확인 안 됨') + (state.insurerGuess ? ' (짐작)' : '');
     updateFactDate();
-    showWrite();
+    show($('#cardFiles'), false);
+    show($('#cardWrite'), true);
+    show($('#bottomBar'), !state.unsupported);
+    show($('#writeTools'), !state.unsupported);
+    show($('#unsupportedBox'), false);
     $('#inFax').value = state.fax;
     updateFaxShow();
+    show($('#shareAnchor'), false);
+    show($('#previewBox'), false);
+    show($('#previewHint'), false);
+    /* 서명 패드는 새 서류를 열 때마다 비운다(다른 사람 서류에 앞사람 서명이 남지 않게) */
+    state.sig = { signer: null, guardian1: null, guardian2: null };
+    state.usingName = { signer: false, guardian1: false, guardian2: false };
+    state.gname = { guardian1: '' };
+    if ($('#inG1Name')) $('#inG1Name').value = '';
+    Object.keys(pads).forEach(function (k) { pads[k].clear(); });
+    state.date = Core.todayParts();
+    syncDateInputs();
+    updateFactDate();
+    /* 여러 사람분이면 법정대리인 토글은 쓰지 않는다(사람 칸에서 자동 처리) */
+    var multi = state.sections.length > 1;
+    if ($('#guardianToggle')) show($('#guardianToggle'), !multi && !state.unsupported);
+    if (multi) {
+      state.guardian = false;
+      if ($('#chkGuardian')) $('#chkGuardian').checked = false;
+      show($('#guardianPanel'), false);
+    }
 
-    if (pages < 3) toast('3쪽짜리 KB 동의서가 아닌 것 같습니다. 그래도 아래 칸 기준으로 채웁니다.', 3600);
+    if (state.unsupported) {
+      showUnsupported();
+    } else if (form.pageOptions) {
+      if (form.pageOptions.indexOf(pages) < 0) {
+        toast(state.insurerLabel + ' 동의서는 ' + form.pageOptions.join('쪽·') + '쪽짜리입니다. (' + pages + '쪽)', 4000);
+      }
+    } else if (pages < form.pages) {
+      toast(state.insurerLabel + ' 동의서 ' + form.pages + '쪽짜리가 아닌 것 같습니다. 그래도 아래 칸 기준으로 채웁니다.', 3600);
+    } else if (pages > form.pages) {
+      toast('여러 명 합본입니다 — 앞 ' + form.pages + '쪽(첫 번째 분)만 채웁니다. 나머지는 한 명씩 따로 열어 주세요.', 4600);
+    } else if (who.unknown) {
+      toast('회사를 확인하지 못했습니다 — KB 양식 기준으로 채웁니다. 미리보기로 확인하세요.', 4200);
+    }
+    renderPeople();
+    /* 첫 화면 목록의 회사 배지가 틀렸으면 바로잡아 둔다 */
+    if (!state.insurerGuess && state.fileId) tagInsurer(state.fileId, state.insurer);
 
     /* 서명 패드는 화면에 나타난 뒤 크기를 잡는다 */
     setTimeout(function () { Object.keys(pads).forEach(function (k) { pads[k].resize(); }); }, 60);
     if (!opts.silent) $('#cardWrite').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    schedulePrebuild();
   }
 
   function updateFactDate() {
     var d = state.date || {};
     var el = $('#factDate');
     if (!el) return;
+    var form = Core.formOf(state.insurer);
+    if (form && !form.date) {
+      el.textContent = '서류에 인쇄된 날짜' + (state.printedDate ? ' (' + state.printedDate + ')' : '');
+      return;
+    }
     el.textContent = (d.year && d.month && d.day)
       ? '20' + d.year + '년 ' + Number(d.month) + '월 ' + Number(d.day) + '일 (자동 기입)'
       : '(날짜 미기입)';
   }
 
+  /* ---------- 여러 사람분(DB 4쪽) — 사람 칸 ---------- */
+  function mainSectionIndex() {
+    var list = state.sections || [];
+    for (var i = 0; i < list.length; i++) if (!list[i].minor && list[i].name) return i;
+    return 0;
+  }
+
+  function renderPeople() {
+    var box = $('#peopleBox'), list = $('#peopleList');
+    if (!box || !list) return;
+    var on = (state.sections || []).length > 1;
+    show(box, on);
+    var who = $('#signerWho');
+    if (who) who.innerHTML = on ? '서명 <small>법정대리인·동의자 공통</small>' : '동의자 서명 <small>서명(인)</small>';
+    list.innerHTML = '';
+    if (!on) return;
+    var mainIdx = mainSectionIndex();
+    state.sections.forEach(function (sec, i) {
+      var row = document.createElement('div');
+      row.className = 'prow';
+      var pages = sec.page === 3 ? '3·4쪽' : '1·2쪽';
+      row.innerHTML =
+        '<span class="pg">' + pages + '</span>' +
+        '<input class="pname" type="text" autocomplete="off" value="' + escapeHtml(sec.name) + '" placeholder="이름" />' +
+        (sec.minor ? '<span class="ptag">미성년</span>' : '') +
+        (sec.minor && state.name ? '<span class="pguard">법정대리인 ' + escapeHtml(state.name) + '</span>' : '');
+      var inp = row.querySelector('.pname');
+      inp.addEventListener('input', function () {
+        sec.name = (inp.value || '').trim();
+        if (i === mainIdx) state.name = sec.name;
+        if (state.usingName.signer && state.name) pads.signer.previewName(state.name);
+        state.blobKey = '';
+        schedulePrebuild();
+      });
+      list.appendChild(row);
+    });
+    var note = $('#peopleNote');
+    if (note) {
+      var hasMinor = state.sections.some(function (s) { return s.minor; });
+      note.textContent = hasMinor
+        ? '미성년 칸은 동의자 이름과 법정대리인 이름·서명이 함께 들어갑니다. 서명은 법정대리인(동의자) 한 사람 것으로 2쪽·4쪽에 들어갑니다.'
+        : '두 사람분이 한 파일에 있습니다. 서명은 ' + (state.sections[mainIdx] ? state.sections[mainIdx].name : '') + ' 님 칸에만 들어가니, 각자 서명이 필요하면 미리보기로 확인하세요.';
+    }
+  }
+
+  /* DB손보 4쪽은 두 사람분 — 서명표마다 이름·서명을 따로 넣는다 */
+  function sectionMarks() {
+    var out = [];
+    var sig = state.sig.signer;
+    var sigIsName = !!state.usingName.signer;
+    if (!sig && sigIsName && state.name) sig = textToPngDataUrl(state.name);
+    (state.sections || []).forEach(function (sec) {
+      var m = {};
+      var nm = (sec.name || '').trim();
+      if (nm) m.signer = { nameText: nm };
+      if (sec.minor) {
+        var g = (state.name || '').trim();
+        if (g) {
+          m.guardian1 = { nameText: g };
+          if (sig) { m.guardian1.dataUrl = sig; m.guardian1.isNameSig = sigIsName; }
+        }
+      } else if (nm && state.name && nm === state.name) {
+        if (sig) { m.signer.dataUrl = sig; m.signer.isNameSig = sigIsName; }
+      }
+      out.push(m);
+    });
+    return out;
+  }
+
+  /* 목록 배지 교정 — 처음 연 서류의 회사를 기억해 둔다 */
+  function tagInsurer(id, insurer) {
+    if (!id || !insurer || state.mode !== 'mini') return;
+    try {
+      fetch('api/insurer', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ id: id, insurer: insurer })
+      }).catch(function () { });
+    } catch (e) { }
+  }
+
   function clearFile() {
     state.srcBytes = null; state.fileName = ''; state.blob = null; state.blobKey = ''; state.fileId = '';
+    state.sections = []; state.printedDate = '';
+    renderPeople();
+    if ($('#dateBox')) show($('#dateBox'), true);
+    if ($('#dateNote')) show($('#dateNote'), false);
     state.sig = { signer: null, guardian1: null, guardian2: null };
     state.usingName = { signer: false, guardian1: false, guardian2: false };
     state.gname = { guardian1: '' };
     state.guardian = false;
+    state.nameFill = false;
+    setInsurer(Core.DEFAULT_FORM);
     if ($('#chkGuardian')) $('#chkGuardian').checked = false;
     show($('#guardianPanel'), false);
+    show($('#unsupportedBox'), false);
+    show($('#writeTools'), true);
     if ($('#inG1Name')) $('#inG1Name').value = '';
     show($('#previewBox'), false);
+    show($('#previewHint'), false);
+    show($('#shareAnchor'), false);
     Object.keys(pads).forEach(function (k) { pads[k].clear(); });
     $('#fileInput').value = '';
     showFiles();
-    if (state.folderUrl) loadFileList();
+    refreshList();
+    try { window.scrollTo(0, 0); } catch (e) { }
   }
 
   /* ---------------- PDF 만들기 ---------------- */
   function marksFor() {
     var marks = {};
-    if (state.sig.signer) marks.signer = { dataUrl: state.sig.signer };
-    else if (state.usingName.signer && state.name) marks.signer = { text: state.name };
+    if (state.sig.signer) marks.signer = { dataUrl: state.sig.signer, isNameSig: !!state.usingName.signer };
+    else if (state.usingName.signer && state.name) {
+      var sd = textToPngDataUrl(state.name);
+      marks.signer = sd ? { dataUrl: sd, isNameSig: true } : { text: state.name };
+    }
     if (state.guardian) {
       var gname = (state.gname.guardian1 || '').trim();
       var mk = {};
-      if (state.sig.guardian1) mk.dataUrl = state.sig.guardian1;            // 손글씨 서명
-      else if (state.usingName.guardian1 && gname) mk.text = gname;          // 이름을 서명으로
-      else if (gname) mk.text = gname;                                       // 이름만 적어둔 경우 그 이름으로 대신
-      if (gname) mk.nameText = gname;                                        // 칸 왼쪽에 이름
-      if (mk.dataUrl || mk.text || mk.nameText) marks.guardian1 = mk;
+      if (state.sig.guardian1) mk.dataUrl = state.sig.guardian1, mk.isNameSig = !!state.usingName.guardian1; // 손글씨 또는 이름 PNG
+      else if (gname) {
+        var gd = textToPngDataUrl(gname);
+        if (gd) { mk.dataUrl = gd; mk.isNameSig = true; }
+        else mk.text = gname;
+      }
+      if (gname) {
+        var nd = textToPngDataUrl(gname, { weight: '400', color: '#1a222d' });
+        if (nd) mk.nameDataUrl = nd;
+        else mk.nameText = gname;
+      }
+      if (mk.dataUrl || mk.text || mk.nameDataUrl || mk.nameText) marks.guardian1 = mk;
     }
     return marks;
   }
 
   function stateKey() {
     return JSON.stringify({
-      b: state.boxes, d: state.dateOn ? state.date : null,
+      b: state.boxes, d: state.dateOn ? state.date : null, ins: state.insurer, nf: state.nameFill ? state.name : '',
+      p: (state.sections || []).map(function (s) { return s.name + (s.minor ? '*' : ''); }),
       s: { signer: state.sig.signer ? state.sig.signer.length : 0, guardian1: state.guardian && state.sig.guardian1 ? state.sig.guardian1.length : 0, guardian2: state.guardian && state.sig.guardian2 ? state.sig.guardian2.length : 0 },
       n: state.usingName, gn: state.gname, g: state.guardian, f: state.fileName
     });
   }
 
+  async function loadFontViaApi() {
+    toast('이름 서명용 글꼴을 준비하는 중…', 4000);
+    var meta = await apiJson('api/font', 30000);
+    if (!meta || meta.ok !== true) throw new Error('한글 폰트를 받지 못했습니다.');
+    var size = Number(meta.size || 0), chunk = Number(meta.chunk || 0), parts = Number(meta.parts || 1);
+    if (!size || !chunk) throw new Error('한글 폰트를 받지 못했습니다.');
+    var out = new Uint8Array(size);
+    for (var k = 0; k < parts; k++) {
+      var d = await apiJson('api/font?part=' + k, 30000);
+      if (!d || d.ok !== true || !d.data) throw new Error('한글 폰트를 받지 못했습니다.');
+      out.set(base64ToBytes(d.data), k * chunk);
+    }
+    return out;
+  }
+
   async function getFontBytes() {
     if (fontBytesCache) return fontBytesCache;
-    var res = await fetch('assets/NanumGothic.ttf', { cache: 'force-cache' });
-    if (!res.ok) throw new Error('한글 폰트를 불러오지 못했습니다.');
-    fontBytesCache = new Uint8Array(await res.arrayBuffer());
-    return fontBytesCache;
+    // 1) 폴더 안 파일을 그대로 (브라우저로 열었을 때)
+    try {
+      var res = await fetch('assets/NanumGothic.ttf', { cache: 'force-cache' });
+      if (res && res.ok) {
+        var b = new Uint8Array(await res.arrayBuffer());
+        if (b.length > 1000) { fontBytesCache = b; return b; }
+      }
+    } catch (e) { /* 미니앱은 폴더 파일 fetch 가 막혀 있을 수 있다 */ }
+    // 2) 백엔드에서 조각으로
+    if (state.mode) {
+      fontBytesCache = await loadFontViaApi();
+      return fontBytesCache;
+    }
+    throw new Error('한글 폰트를 불러오지 못했습니다.');
   }
 
   async function buildBlob(force) {
     if (!state.srcBytes) throw new Error('동의서 PDF를 먼저 불러오세요.');
+    if (state.unsupported) throw new Error((state.insurerLabel || '이 회사') + ' 양식은 아직 자동 기입을 지원하지 않습니다.');
     var key = stateKey();
     if (!force && state.blob && state.blobKey === key) return state.blob;
+    var multi = state.sections.length > 1;
+    var formNow = Core.formOf(state.insurer);
     var marks = marksFor();
-    if (!marks.signer) toast('동의자 서명이 비어 있습니다. 그래도 만듭니다.', 2200);
+    var sections = (formNow && formNow.sections && state.sections.length > 1) ? sectionMarks() : null;
+    var nameDataUrl = (!multi && state.nameFill && state.name) ? textToPngDataUrl(state.name, { weight: '400', color: '#1a222d' }) : '';
     var fontBytes = null;
-    var needText = Object.keys(marks).some(function (k) { return marks[k].text; });
+    var needText = multi || Object.keys(marks).some(function (k) { return marks[k].text; }) || (state.nameFill && !nameDataUrl);
     if (needText) fontBytes = await getFontBytes();
     var out = await Core.buildPdf({
       PDFLib: window.PDFLib,
       fontkit: window.fontkit,
       srcBytes: state.srcBytes,
       fontBytes: fontBytes,
+      form: state.insurer || Core.DEFAULT_FORM,
       boxes: state.boxes,
       date: state.dateOn ? state.date : null,
-      marks: marks
+      nameText: (!multi && state.nameFill) ? state.name : '',
+      nameDataUrl: nameDataUrl,
+      marks: marks,
+      sections: sections
     });
     state.blob = new Blob([out], { type: 'application/pdf' });
     state.blobKey = key;
@@ -379,7 +788,8 @@
   function pdfFileName() {
     var who = state.name || '동의서';
     var d = state.dateOn ? String(state.date.year) + state.date.month + state.date.day : 'today';
-    return 'KB가설동_' + who + '_20' + d + '.pdf';
+    var lab = state.insurerLabel || '';
+    return (lab ? lab + '_' : '') + '가설동_' + who + '_20' + d + '.pdf';
   }
 
   function downloadBlob(blob, name) {
@@ -392,19 +802,48 @@
 
   function busy(on) {
     var b = $('#btnShare'), m = $('#btnMake');
-    b.disabled = !!on; if (m) m.disabled = !!on;
-    if (on) { b.dataset.html = b.innerHTML; b.innerHTML = '만드는 중…'; }
-    else if (b.dataset.html) { b.innerHTML = b.dataset.html; }
+    if (b) { b.disabled = !!on; }
+    if (m) m.disabled = !!on;
+    if (b) {
+      if (on) { b.dataset.html = b.innerHTML; b.innerHTML = '만드는 중…'; }
+      else if (b.dataset.html) { b.innerHTML = b.dataset.html; }
+    }
   }
 
+  /* 공유: 완성 PDF 를 폰 공유 시트로 + 팩스번호 안내 */
   async function share() {
     if (!state.srcBytes) { toast('동의서 PDF를 먼저 불러오세요.'); return; }
+
+    /* 이미 만들어 둔 완성본이 있으면 누른 그 순간에 바로 공유 시트를 연다 */
+    if (state.mode === 'mini' && state.blob && state.blobKey === stateKey()) {
+      setShareAnchor(state.blob);
+      try { $('#shareAnchor').click(); } catch (e0) { downloadBlob(state.blob); }
+      await faxNoteAndMark();
+      return;
+    }
+
     busy(true);
     try {
       var blob = await buildBlob();
+      setShareAnchor(blob);
+
+      if (state.mode === 'mini') {
+        /* 미니앱: navigator.share 가 막혀 있어도 <a download>+blob 이 공유 시트를 연다 */
+        var a = $('#shareAnchor');
+        try { a.click(); } catch (e) { downloadBlob(blob); }
+        await faxNoteAndMark();
+        setTimeout(clearFile, 1200);
+        return;
+      }
+
       var fax = (state.fax || '').trim();
       var copied = fax ? await copyText(fax) : false;
-      if (fax) toast(copied ? '팩스번호 ' + fax + ' 복사됨 — 모바일팩스에 붙여넣기' : '팩스번호 ' + fax + ' (복사가 안 되면 직접 입력)', 3200);
+      if (fax) {
+        toast(copied
+          ? '팩스번호 ' + fax + ' 복사됨 — 모바일팩스에 붙여넣기'
+          : '팩스번호 ' + fax + ' — 모바일팩스 번호칸에 직접 입력하세요', 3600);
+      }
+
       var file = new File([blob], pdfFileName(), { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
@@ -422,6 +861,17 @@
     } finally { busy(false); }
   }
 
+  async function faxNoteAndMark() {
+    var fax = (state.fax || '').trim();
+    var copied = fax ? await copyText(fax) : false;
+    if (fax) {
+      toast(copied
+        ? '팩스번호 ' + fax + ' 복사됨 — 모바일팩스에 붙여넣기'
+        : '팩스번호 ' + fax + ' — 모바일팩스 번호칸에 직접 입력하세요', 3600);
+    }
+    markCurrentSent('공유 시트로 넘겼습니다 — 보낸 서류는 목록에서 숨깁니다. (완료됨 보기에서 되돌리기)');
+  }
+
   async function makeAndThen(fn) {
     if (!state.srcBytes) { toast('동의서 PDF를 먼저 불러오세요.'); return; }
     busy(true);
@@ -432,12 +882,56 @@
 
   async function preview() {
     await makeAndThen(async function (blob) {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = URL.createObjectURL(blob);
-      $('#previewFrame').src = previewUrl;
+      var box = $('#previewPages');
+      if (!box || !window.pdfjsLib) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = URL.createObjectURL(blob);
+        if ($('#previewFrame')) $('#previewFrame').src = previewUrl;
+        show($('#previewBox'), true);
+        show($('#previewHint'), true);
+        return;
+      }
+      box.innerHTML = '<div style="padding:20px;text-align:center;color:#5d6b7d;font-size:13px">미리보기 화면을 그리는 중…</div>';
       show($('#previewBox'), true);
-      $('#previewBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      toast('미리보기 — 3쪽 서명·날짜를 확인하세요.', 2600);
+      show($('#previewHint'), true);
+      try {
+        if (window.pdfjsLib.GlobalWorkerOptions) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+        }
+        var buf = new Uint8Array(await blob.arrayBuffer());
+        var pdf;
+        try {
+          pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+        } catch (ew) {
+          pdf = await window.pdfjsLib.getDocument({ data: buf, disableWorker: true }).promise;
+        }
+        box.innerHTML = '';
+        for (var p = 1; p <= pdf.numPages; p++) {
+          var page = await pdf.getPage(p);
+          var vp0 = page.getViewport({ scale: 1 });
+          var targetW = Math.min(680, Math.max(320, (box.clientWidth || 340) - 16)) * (window.devicePixelRatio || 1.5);
+          var sc = targetW / vp0.width;
+          var vp = page.getViewport({ scale: sc });
+          var cv = document.createElement('canvas');
+          cv.width = Math.floor(vp.width);
+          cv.height = Math.floor(vp.height);
+          cv.style.width = '100%';
+          cv.style.height = 'auto';
+          cv.style.borderRadius = '6px';
+          cv.style.background = '#fff';
+          cv.style.boxShadow = '0 1px 4px rgba(15,37,64,.12)';
+          await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+          var tag = document.createElement('div');
+          tag.style.cssText = 'font-size:11.5px;color:#5d6b7d;font-weight:700;margin-top:' + (p > 1 ? '4px' : '0');
+          tag.textContent = p + ' / ' + pdf.numPages + ' 쪽';
+          box.appendChild(tag);
+          box.appendChild(cv);
+        }
+        $('#previewBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        toast('미리보기 — 아래로 내려 3쪽 서명·날짜를 확인하세요.', 2600);
+      } catch (err) {
+        box.innerHTML = '<div style="padding:16px;text-align:center;color:#c0392b;font-size:13px">미리보기를 불러오지 못했습니다. <b>다운로드</b>로 확인해 주세요.</div>';
+      }
     });
   }
 
@@ -454,7 +948,11 @@
     });
   }
 
-  /* ---------------- 구글 드라이브 ‘가설동’ 폴더 ---------------- */
+  /* ---------------- 구글 드라이브 ‘가설동’ 폴더 ----------------
+     두 길이 있다.
+       · 미니앱: 백엔드 app.py 의 api/files · api/file (드라이브 직결)
+       · 그 밖(깃허브 페이지): 저장해 둔 Apps Script 주소로 JSONP
+  ------------------------------------------------ */
   function jsonp(url, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var cb = 'cmcb_' + Math.random().toString(36).slice(2);
@@ -474,6 +972,96 @@
       script.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'callback=' + cb + '&_=' + Date.now();
       document.body.appendChild(script);
     });
+  }
+
+  async function apiJson(path, timeoutMs) {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = null;
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { } }, timeoutMs || 25000);
+    try {
+      var res = await fetch(path, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { 'Accept': 'application/json' },
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!res.ok) {
+        var body = null;
+        try { body = await res.json(); } catch (e) { body = null; }
+        var err = new Error((body && body.error) || ('서버 응답 ' + res.status));
+        err.code = (body && body.code) || '';
+        throw err;
+      }
+      return await res.json();
+    } finally { if (timer) clearTimeout(timer); }
+  }
+
+  /* 조각으로 나눠 오는 PDF (192KB 응답 한도 대응) */
+  async function miniFile(id, onProgress) {
+    var meta = await apiJson('api/file?id=' + encodeURIComponent(id) + '&meta=1', 45000);
+    if (!meta || meta.ok !== true) throw new Error((meta && meta.error) || '파일 정보를 받지 못했습니다.');
+    var name = meta.name || '가설동 동의서.pdf';
+    if (meta.data) return { bytes: base64ToBytes(meta.data), name: name, id: id };
+    var size = Number(meta.size || 0), chunk = Number(meta.chunk || 0), parts = Number(meta.parts || 1);
+    if (!size || !chunk || parts < 1) throw new Error('파일 크기를 읽지 못했습니다.');
+    var out = new Uint8Array(size);
+    for (var k = 0; k < parts; k++) {
+      if (onProgress) onProgress(k + 1, parts);
+      var d = await apiJson('api/file?id=' + encodeURIComponent(id) + '&part=' + k, 45000);
+      if (!d || d.ok !== true || !d.data) throw new Error((d && d.error) || ('조각 ' + (k + 1) + '을 받지 못했습니다.'));
+      var b = base64ToBytes(d.data);
+      out.set(b, k * chunk);
+    }
+    return { bytes: out, name: name, id: id };
+  }
+
+  function initialDataFiles() {
+    try {
+      var d = window.initialData;
+      if (d && d.ok === true && d.files && d.files.length !== undefined) return d.files;
+    } catch (e) { }
+    return null;
+  }
+
+  function miniShell() {
+    state.mode = 'mini';
+    show($('#miniFolderBox'), true);
+    show($('#appsUrlBox'), false);
+    show($('#appsUrlRow'), false);
+    $('#appsFolderDesc').classList.add('hidden');
+    show($('#noFolderHint'), false);
+    $('#filesSub').innerHTML = '아직 보내지 않은 동의서입니다. <b>작성하기</b>를 누르면 서명 화면이 열립니다.';
+    var box = $('#miniFolderMeta');
+    if (box) box.textContent = 'PDF ' + (state.folderFiles || []).length + '건';
+    var bm = $('#brandMark');
+    if (bm && !state.srcBytes) bm.textContent = '4사';
+  }
+
+  async function refreshMini(force, silent) {
+    if (!state.folderFiles.length && !silent) {
+      $('#folderList').innerHTML = '<div class="empty">드라이브 ‘가설동’ 폴더를 읽는 중…</div>';
+      $('#fileCountBadge').textContent = '불러오는 중';
+    }
+    try {
+      var d = await apiJson('api/files' + (force ? '?refresh=1' : ''), 45000);
+      if (!d || d.ok !== true) throw new Error((d && d.error) || '목록을 받지 못했습니다.');
+      state.folderFiles = d.files || [];
+      state.insurerTabs = d.insurers || [];
+      miniShell();
+      renderFolderList();
+      show($('#miniRetryRow'), false);
+    } catch (e) {
+      if (silent) return;
+      $('#folderList').innerHTML = '<div class="empty">목록을 불러오지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') +
+        '<br><span style="color:#93a1b4">PDF 파일 직접 선택으로도 만들 수 있습니다.</span></div>';
+      $('#fileCountBadge').textContent = '목록 실패';
+      show($('#miniRetryRow'), true);
+    }
+  }
+
+  function refreshList() {
+    if (state.mode === 'mini') { renderFolderList(); return; }
+    loadFileList();
   }
 
   /* ---------------- 발송 완료 표시 (localStorage) ---------------- */
@@ -506,12 +1094,13 @@
     var f = { id: state.fileId || '', name: state.fileName || '' };
     if (!f.id && !f.name) return;
     markSent(f);
-    if (note) toast(note, 3000);
-    if (state.folderUrl) loadFileList();
+    if (note) toast(note, 3400);
+    refreshList();
   }
 
   /* ---------------- 가설동 폴더 목록 ---------------- */
   async function loadFileList() {
+    if (state.mode === 'mini') { await refreshMini(true, false); return; }
     var url = (state.folderUrl || $('#inAppsUrl').value || '').trim();
     if (!url) {
       show($('#noFolderHint'), true);
@@ -541,14 +1130,54 @@
     }
   }
 
+  /* 회사 배지 — [KB손보] [메리츠] [삼성화재] */
+  function insBadge(f) {
+    var lab = f.insurerLabel || Core.formLabel(f.insurer) || '';
+    if (!lab) return '';
+    var key = String(f.insurer || 'x').toLowerCase().replace(/[^a-z]/g, '') || 'x';
+    return '<span class="insbadge ' + key + '">' + escapeHtml(lab) + '</span>';
+  }
+
+  /* 회사별 필터 탭 — 전체 / KB / 메리츠 / 삼성 … */
+  function renderFilterTabs(all) {
+    var row = $('#filterRow');
+    if (!row) return;
+    var counts = {}, order = [], labels = {};
+    all.forEach(function (f) {
+      var k = f.insurer || '';
+      var lab = f.insurerLabel || Core.formLabel(k) || '기타';
+      if (!counts[k]) { counts[k] = 0; order.push(k); labels[k] = lab; }
+      counts[k]++;
+    });
+    if (order.length < 2) { row.innerHTML = ''; show(row, false); return; }
+    var seq = Core.FORM_ORDER.filter(function (k) { return counts[k]; });
+    order.forEach(function (k) { if (seq.indexOf(k) < 0) seq.push(k); });
+    var html = '<button type="button" class="chip' + (state.filter === '' ? ' on' : '') + '" data-ins="">전체 ' + all.length + '</button>';
+    seq.forEach(function (k) {
+      html += '<button type="button" class="chip' + (state.filter === k ? ' on' : '') + '" data-ins="' + escapeHtml(k) + '">' +
+        escapeHtml(labels[k] || '기타') + ' ' + counts[k] + '</button>';
+    });
+    row.innerHTML = html;
+    show(row, true);
+    $$('.chip', row).forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.filter = b.getAttribute('data-ins') || '';
+        renderFolderList();
+      });
+    });
+  }
+
   function renderFolderList() {
     var box = $('#folderList');
     var all = state.folderFiles || [];
     var sentCount = all.filter(isSent).length;
     var badge = $('#fileCountBadge');
     if (badge) badge.textContent = (all.length - sentCount) + '건 대기';
+    if (state.mode === 'mini') miniShell();
+    renderFilterTabs(all);
     if (!all.length) { box.innerHTML = '<div class="empty">폴더에 PDF가 없습니다.</div>'; return; }
-    var rows = state.showSent ? all : all.filter(function (f) { return !isSent(f); });
+    var pool = state.filter ? all.filter(function (f) { return (f.insurer || '') === state.filter; }) : all;
+    var rows = state.showSent ? pool : pool.filter(function (f) { return !isSent(f); });
     box.innerHTML = '';
     if (!rows.length) {
       var e = document.createElement('div');
@@ -558,21 +1187,35 @@
     }
     rows.forEach(function (f) {
       var sent = isSent(f);
+      var mini = state.mode === 'mini';
       var row = document.createElement('div');
       row.className = 'fileitem' + (sent ? ' sent' : '');
       row.innerHTML =
         '<span class="nmbt">' +
-        '<span class="nm">' + escapeHtml(f.name || '') + (sent ? '<span class="sentbadge">발송 완료</span>' : '') + '</span>' +
+        '<span class="nm">' + insBadge(f) + escapeHtml(f.name || '') + (sent ? '<span class="sentbadge">발송 완료</span>' : '') +
+        (f.driveDeleted ? '<span class="sentbadge kept">사본 보관중</span>' : '') +
+        (f.synced === false ? '<span class="sentbadge" style="background:#fff3e5;color:#b4520d">받는 중</span>' : '') + '</span>' +
         '<span class="dt">' + escapeHtml(f.updatedText || '') + (f.size ? ' · ' + Math.round(f.size / 1024) + 'KB' : '') + '</span>' +
         '</span>' +
         '<button type="button" class="go">작성하기</button>' +
-        '<button type="button" class="markbtn">' + (sent ? '되돌리기' : '발송 완료') + '</button>';
+        '<button type="button" class="markbtn">' + (sent ? '되돌리기' : '발송 완료') + '</button>' +
+        (mini ? '<button type="button" class="del" aria-label="목록에서 지우기" title="목록에서 지우기">' +
+          '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+          '<path d="M4 7h16M9.5 7V4.8h5V7M6.6 7l.8 12.3a1.7 1.7 0 0 0 1.7 1.6h5.8a1.7 1.7 0 0 0 1.7-1.6L17.4 7" ' +
+          'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' : '');
       row.querySelector('.go').addEventListener('click', function () { openFolderFile(f); });
       row.querySelector('.markbtn').addEventListener('click', function (ev) {
         ev.stopPropagation();
         if (sent) { unmarkSent(f); toast('발송 완료를 되돌렸습니다.'); }
         else { markSent(f); toast('발송 완료로 표시했습니다.'); }
         renderFolderList();
+      });
+      var delBtn = row.querySelector('.del');
+      if (delBtn) delBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        askConfirm('목록에서 지울까요?',
+          (f.name || '이 서류') + '\n이 미니앱 목록에서만 감춥니다. 드라이브 원본과 내려받은 사본은 그대로 둡니다.',
+          '지우기', function () { deleteFromList(f); });
       });
       box.appendChild(row);
     });
@@ -589,7 +1232,46 @@
     }
   }
 
+  /* 목록에서만 정리 — 백엔드가 정리한 fileId 를 기억해 다음 목록에서도 뺀다 */
+  async function deleteFromList(f) {
+    var id = (f && f.id) || '';
+    if (!id) { toast('파일 번호를 찾지 못했습니다.'); return; }
+    try {
+      var res = await fetch('api/delete', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ id: id })
+      });
+      var d = null;
+      try { d = await res.json(); } catch (e) { d = null; }
+      if (!res.ok || !d || d.ok !== true) throw new Error((d && d.error) || ('서버 응답 ' + res.status));
+      state.folderFiles = (state.folderFiles || []).filter(function (x) { return x.id !== id; });
+      renderFolderList();
+      toast('목록에서 지웠습니다. 사본은 그대로 보관합니다.', 2800);
+    } catch (e) {
+      toast('지우지 못했습니다 — ' + (e && e.message ? e.message : '연결 실패'), 3600);
+    }
+  }
+
   async function openFolderFile(f) {
+    if (state.mode === 'mini') {
+      toast('PDF를 가져오는 중…', 2200);
+      try {
+        var got = await miniFile(f.id, function (k, n) {
+          if (n > 1) toast('PDF를 가져오는 중… ' + k + '/' + n, 900);
+        });
+        show($('#syncAsk'), false);
+        await loadPdfBytes(got.bytes, got.name || f.name || '가설동 동의서.pdf', {
+          fileId: f.id, insurer: f.insurer, insurerGuess: f.insurerGuess
+        });
+        toast('서류를 열었습니다 — 서명하고 보내세요.', 2200);
+      } catch (e) {
+        toast(e.message || '파일을 불러오지 못했습니다.', 4200);
+        if (e.code === 'not_synced') show($('#syncAsk'), true);
+      }
+      return;
+    }
     var url = (state.folderUrl || $('#inAppsUrl').value || '').trim();
     if (!url) { toast('📁 구글 드라이브 연결이 필요합니다.', 3000); return; }
     toast('PDF를 가져오는 중…', 1800);
@@ -598,7 +1280,9 @@
       if (!data || data.ok !== true || !data.data) throw new Error((data && data.error) || '파일을 받지 못했습니다.');
       var bytes = base64ToBytes(data.data);
       closeSheet($('#sheetFolder'));
-      await loadPdfBytes(bytes, data.name || f.name || '가설동 동의서.pdf', { fileId: f.id });
+      await loadPdfBytes(bytes, data.name || f.name || '가설동 동의서.pdf', {
+        fileId: f.id, insurer: f.insurer, insurerGuess: f.insurerGuess
+      });
       toast('서류를 열었습니다 — 서명하고 보내세요.', 2200);
     } catch (e) {
       toast(e.message || '파일을 불러오지 못했습니다.', 3200);
@@ -610,8 +1294,7 @@
      · ?fileId=… : 그 파일을 바로 작성 화면으로 연다.
      · ?auto=1   : 미발송 최신 파일을 바로 작성 화면으로 (북마크용)
      · ?auto=0   : 목록만 (파일 자동 열기 없음)
-     · ?apps=URL : 폴더 URL 지정/변경
-     Apps Script 에 action=latest 가 없으면(구버전 배포) list → 첫 파일로 대신한다. */
+     · ?apps=URL : 폴더 URL 지정/변경 */
   function note(msg, busy) {
     var el = $('#autoNote');
     if (!el) return;
@@ -646,6 +1329,11 @@
     try { return new URLSearchParams(location.search); } catch (e) { return new URLSearchParams(''); }
   }
 
+  function latestUnsent() {
+    var pick = (state.folderFiles || []).filter(function (f) { return !isSent(f); });
+    return pick.length ? pick[0] : ((state.folderFiles || [])[0] || null);
+  }
+
   async function boot() {
     var p = params();
     var apps = (p.get('apps') || p.get('folderUrl') || p.get('folder') || '').trim();
@@ -657,30 +1345,59 @@
     var fileId = (p.get('fileId') || p.get('file') || p.get('id') || '').trim();
     var auto = (p.get('auto') || '').trim();
 
-    /* 1) 목록 먼저 */
-    if (auto !== '1' && !fileId) {
-      loadFileList();   // 폴더 미연결이면 안내 문구만 (loadFileList 안에서 분기)
-      return;           // 기본은 목록 화면에서 멈춘다
+    /* 1) 드라이브 연결 방식 확인 — 미니앱이면 백엔드가 곧바로 답한다 */
+    if (!apps) {
+      var init = initialDataFiles();
+      if (init) { state.mode = 'mini'; state.folderFiles = init; miniShell(); }
+    }
+    if (!state.mode && !apps) {
+      try {
+        var ping = await apiJson('api/files', 12000);
+        if (ping) {   // 우리 백엔드가 답했다 = 미니앱 안
+          state.mode = 'mini';
+          state.folderFiles = ping.files || [];
+          miniShell();
+        }
+      } catch (e) { /* 백엔드 없음 — 파일 선택/Apps Script 모드 */ }
     }
 
-    /* 2) fileId / auto=1 → 바로 작성 화면 */
-    var url = (state.folderUrl || '').trim();
-    if (!url) {
-      note('📁 구글 드라이브(Apps Script) URL 이 없습니다. 상단 📁 에서 한 번 연결해 주세요.', false);
-      show($('#noFolderHint'), true);
+    /* 2) 바로 열 파일이 없으면 목록 화면에서 멈춘다 */
+    if (auto !== '1' && !fileId) {
+      if (state.mode === 'mini') {
+        renderFolderList();
+        refreshMini(false, true);   // 캐시가 신선하면 드라이브를 다시 부르지 않는다
+      } else {
+        loadFileList();
+      }
       return;
     }
+
+    /* 3) fileId / auto=1 → 작성 화면 */
     state.loading = true;
     note(fileId ? '지정한 서류를 여는 중…' : '미발송 최신 서류를 여는 중…', true);
     try {
-      var got = fileId ? await requestFileById(url, fileId) : await requestLatest(url);
-      if (!fileId) {
-        /* 이미 보낸 파일이면 목록에서 미발송 최신을 다시 고른다 */
-        if (isSent(got)) {
+      var got = null;
+      if (state.mode === 'mini') {
+        if (!fileId) {
+          if (!state.folderFiles.length) await refreshMini(true, true);
+          var pick = latestUnsent();
+          if (!pick) throw new Error('가설동 폴더에 PDF가 없습니다.');
+          fileId = pick.id;
+        }
+        got = await miniFile(fileId, function (k, n) { if (n > 1) note('서류를 가져오는 중… ' + k + '/' + n, true); });
+      } else {
+        var url = (state.folderUrl || '').trim();
+        if (!url) {
+          note('📁 구글 드라이브 연결이 없습니다. 상단 📁 에서 한 번 연결해 주세요.', false);
+          show($('#noFolderHint'), true);
+          return;
+        }
+        got = fileId ? await requestFileById(url, fileId) : await requestLatest(url);
+        if (!fileId && isSent(got)) {
           try {
             var list = await jsonp(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=list', 20000);
-            var pick = (list && list.files ? list.files : []).filter(function (f) { return !isSent(f); })[0];
-            if (pick) got = await requestFileById(url, pick.id);
+            var pick2 = (list && list.files ? list.files : []).filter(function (f) { return !isSent(f); })[0];
+            if (pick2) got = await requestFileById(url, pick2.id);
           } catch (e) { }
         }
       }
@@ -688,16 +1405,11 @@
       show($('#autoNote'), false);
     } catch (e) {
       note('자동으로 열지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') + '<br><span style="color:#5d6b7d">아래 목록에서 골라 주세요.</span>', false);
-      if (state.folderUrl) loadFileList();
+      if (state.mode === 'mini') { renderFolderList(); refreshMini(true, true); }
+      else if (state.folderUrl) loadFileList();
     } finally {
       state.loading = false;
     }
-  }
-
-  function escapeHtml(s) {
-    return String(s || '').replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
   }
 
   function closeSheet(el) { el.classList.remove('show'); }
@@ -719,6 +1431,14 @@
       catch (err) { toast('파일을 여는 데 실패했습니다.'); }
     });
     $('#btnClearFile').addEventListener('click', clearFile);
+    if ($('#btnTopBack')) $('#btnTopBack').addEventListener('click', clearFile);
+    if ($('#btnBottomBack')) $('#btnBottomBack').addEventListener('click', clearFile);
+    if ($('.brand')) $('.brand').addEventListener('click', function () {
+      if (state.srcBytes) clearFile();
+    });
+    window.addEventListener('popstate', function () {
+      if (state.srcBytes) clearFile();
+    });
 
     ['#inYear', '#inMonth', '#inDay'].forEach(function (sel) {
       $(sel).addEventListener('input', readDateInputs);
@@ -732,17 +1452,23 @@
 
     $('#btnTypeName').addEventListener('click', function () {
       if (!state.name) {
-        var v = window.prompt('서명에 넣을 이름을 입력하세요', '');
-        if (!v) return;
-        state.name = v.trim();
-        $('#factName').textContent = state.name;
+        askText('서명할 이름', '서명 칸에 넣을 이름을 적어 주세요. 이름이 그대로 서명이 됩니다.', '예: 김진수', '', function (v) {
+          if (!v) return;
+          state.name = v;
+          $('#factName').textContent = v;
+          applyNameSig();
+        });
+        return;
       }
+      applyNameSig();
+    });
+    function applyNameSig() {
       pads.signer.clear();
       state.usingName.signer = true;
       state.blobKey = '';
       pads.signer.previewName(state.name);
       toast('이름으로 서명합니다: ' + state.name, 2200);
-    });
+    }
     $('#btnClearSigner').addEventListener('click', function () { pads.signer.clear(); });
 
     /* 친권자 이름 입력 + 이름으로 대신 */
@@ -761,25 +1487,31 @@
               ? v + ' 이름으로 서명됩니다 · 직접 쓰려면 여기에'
               : '법정대리인 서명';
           }
+          schedulePrebuild();
         });
       }
       return function useName() {
         var v = input ? (input.value || '').trim() : '';
         if (!v && state.name) { v = state.name; if (input) input.value = v; }
         if (!v) {
-          var ask = window.prompt('법정대리인(친권자) 이름을 입력하세요', '');
-          if (!ask) return;
-          v = ask.trim();
-          if (input) input.value = v;
+          askText('법정대리인(친권자) 이름', '서명 칸에 넣을 법정대리인 이름을 적어 주세요.', '예: 김영희', '', function (ask) {
+            if (!ask) return;
+            if (input) input.value = ask;
+            state.gname[k] = ask;
+            applyGuardianName(ask);
+          });
+          return;
         }
+        applyGuardianName(v);
+      };
+      function applyGuardianName(v) {
         state.gname[k] = v;
         state.usingName[k] = true;
         state.blobKey = '';
-        if (state.sig[k]) { /* 손글씨를 지우고 이름으로 바꿔 준다 */ }
         state.sig[k] = null;
         pads[padKey].previewName(v);
         toast('이름으로 서명합니다: ' + v, 2200);
-      };
+      }
     }
     var useG1 = bindGuardian('guardian1', 'g1', '#inG1Name', '#hintG1');
     $('#btnTypeG1').addEventListener('click', useG1);
@@ -793,6 +1525,7 @@
         setTimeout(function () { pads.g1.resize(); }, 40);
         $('#guardianPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
+      schedulePrebuild();
     });
 
     $('#btnShare').addEventListener('click', share);
@@ -805,17 +1538,37 @@
     $('#btnPreview').addEventListener('click', preview);
     $('#btnFaxCopy').addEventListener('click', async function () {
       var ok = await copyText((state.fax || '').trim());
-      toast(ok ? '팩스번호를 복사했습니다.' : '복사가 안 됩니다. 번호를 직접 입력하세요.');
+      toast(ok ? '팩스번호를 복사했습니다.' : '번호를 길게 눌러 복사하거나 아래 칸에 직접 입력하세요.', 3200);
     });
 
-    /* 폴더 설정 */
+    /* 이름 입력 시트 */
+    $('#askOk').addEventListener('click', function () {
+      var v = ($('#askInput').value || '').trim();
+      var cb = askCb;
+      closeAsk();
+      if (cb) cb(v);
+    });
+    $('#askCancel').addEventListener('click', closeAsk);
+    $('#confirmOk').addEventListener('click', function () {
+      var cb = confirmCb;
+      closeConfirm();
+      if (cb) cb();
+    });
+    $('#confirmCancel').addEventListener('click', closeConfirm);
+    $('#sheetConfirm').addEventListener('click', function (e) {
+      if (e.target === this) closeConfirm();
+    });
+    $('#askInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); $('#askOk').click(); }
+    });
+
+    /* 폴더 설정 / 새로고침 */
     state.folderUrl = localStorage.getItem(LS_FOLDER) || '';
     $('#inAppsUrl').value = state.folderUrl;
-    $('#btnFolder').addEventListener('click', function () {
-      $('#sheetFolder').classList.add('show');
-    });
+    $('#btnFolder').addEventListener('click', function () { $('#sheetFolder').classList.add('show'); });
     $('#btnFolderSave').addEventListener('click', function () {
       state.folderUrl = ($('#inAppsUrl').value || '').trim();
+      state.mode = state.folderUrl ? 'apps' : state.mode;
       try { localStorage.setItem(LS_FOLDER, state.folderUrl); } catch (e) { }
       toast(state.folderUrl ? '저장했습니다. 목록을 불러옵니다.' : 'URL을 비웠습니다.');
       closeSheet($('#sheetFolder'));
@@ -826,6 +1579,12 @@
       closeSheet($('#sheetFolder'));
       loadFileList();
     });
+    $('#btnMiniRefresh').addEventListener('click', function () {
+      closeSheet($('#sheetFolder'));
+      toast('드라이브 목록을 새로 불러옵니다…');
+      refreshMini(true, false);
+    });
+    $('#btnMiniRetry').addEventListener('click', function () { refreshMini(true, false); });
     $('#btnSheetClose').addEventListener('click', function () { closeSheet($('#sheetFolder')); });
     $('#btnHelp').addEventListener('click', function () { $('#sheetHelp').classList.add('show'); });
     $('#btnHelpClose').addEventListener('click', function () { closeSheet($('#sheetHelp')); });
@@ -839,7 +1598,14 @@
       });
     });
 
-    /* 열자마자: 목록(기본) 또는 ?fileId= 로 지정한 서류의 작성 화면 */
+    /* 탭에 두었다 다시 볼 때 목록이 최신인지 확인 */
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && state.mode === 'mini' &&
+        !$('#cardFiles').classList.contains('hidden')) {
+        refreshMini(false, true);
+      }
+    });
+
     boot();
   }
 
