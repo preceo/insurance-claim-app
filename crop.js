@@ -1100,7 +1100,7 @@
   const PAPER_MIN = 10;      // 종이 밝기 하한 — 이보다 어두우면 복구 불가로 본다
   const PAPER_PASS = 2;      // 종이 밝기 지도 반복 횟수
   const SHARP_HI = 0.945;    // 국소 종이의 94.5% 이상 → 순백(255)
-  const SHARP_LO = 0.86;     // 78% 이하 → 완전 잉크
+  const SHARP_LO = 0.82;     // 82% 이하 → 완전 잉크
   const SHARP_GAM = 0.5;     // 잉크 곡선(1보다 작을수록 진하게)
   const SPECK_LIGHT = 0.55;  // 이보다 옅은 잉크가
   const SPECK_CORE = 0.78;   // 주변에 진한 잉크 없이 홀로 있으면 먼지로 보고 지운다
