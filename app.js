@@ -1408,8 +1408,12 @@
             (sheetConnected() ? '<br>☁️ 시트 고객 ' + sheetN + '명도 함께 검색했습니다.' : '');
         }
       } else {
-        msg = total ? '아직 청구 이력이 없습니다.<br>＋ 새 고객으로 등록하거나 위에서 검색하세요.'
-                    : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.';
+        if (!total && sheetConnected() && state.sheet.loadedAt && sheetN) {
+          msg = '이 기기에는 등록된 고객이 없습니다.<br>☁️ 시트 고객 ' + sheetN + '명은 위 검색창에 이름을 넣어 찾을 수 있습니다.';
+        } else {
+          msg = total ? '아직 청구 이력이 없습니다.<br>＋ 새 고객으로 등록하거나 위에서 검색하세요.'
+                      : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.';
+        }
       }
       list.innerHTML = '<div class="empty-state">' + msg + '</div>';
       return;
