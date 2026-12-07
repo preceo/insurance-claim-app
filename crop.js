@@ -7,6 +7,8 @@
    - v1.10.3: 문서 보정을 국소 배경 정규화(그림자 제거) + 대비 곡선/Sauvola 로 교체
    - v1.10.4: 종이 바탕 완전 순백 클리핑(1비트 팩스 대응) + 먼지 점 제거,
               자동 감지한 사각형을 종이 안쪽으로 당겨 검은 띠 제거
+   - v1.12.1: 팩스 화질 — 해상도 상한 1800→2600px, 잉크 곡선을 '획 굵기 보존'
+              (94.5%→62% 선형 + 50% 지점 고정 S자 강조)으로 교체, 흑백 컷 88%→78%
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -14,8 +16,8 @@
 
   const $ = (s, r) => (r || document).querySelector(s);
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-  const MAX_SRC = 2400;   // 워프에 쓰는 원본의 최대 긴 변(px)
-  const MAX_OUT = 1800;   // 결과 JPEG의 최대 긴 변(px)
+  const MAX_SRC = 3200;   // 워프에 쓰는 원본의 최대 긴 변(px) — 결과(2600)보다 크게 두어 한 번만 줄인다
+  const MAX_OUT = 2600;   // 결과 JPEG의 최대 긴 변(px) — A4 폭 210mm에 220dpi 수준
   const MIN_OUT = 480;    // 너무 작은 영역을 골라도 이만큼은 확보
   const MODES = ['original', 'sharp', 'bw'];
   const MODE_LABEL = { original: '원본 컬러', sharp: '선명한 문서', bw: '흑백 스캔' };
@@ -964,7 +966,7 @@
           att.crop = { mode: mode, rot: rot };
           if (att.thumbUrl) { URL.revokeObjectURL(att.thumbUrl); att.thumbUrl = ''; }
           finishApply(att, null);
-        }, 'image/jpeg', 0.92);
+        }, 'image/jpeg', 0.95);
       } catch (err) {
         console.error('[crop]', err);
         finishApply(null, '보정 중 문제가 생겼습니다. 사진을 그대로 첨부합니다.');
@@ -1080,6 +1082,7 @@
 
   /* ---------------- 문서 보정(종이 순백 · 1비트 팩스 대응) --------------
      v1.10.4 — 모바일팩스로 그대로 보내도 깨지지 않는 보정.
+     v1.12.1 — 글자 획을 굵히지 않게 잉크 곡선을 다시 짠 버전.
      모바일팩스는 PDF 페이지를 1비트 흑백(디더링)으로 바꾸므로,
      보정 결과에 연한 회색 바탕이나 그림자가 조금이라도 남으면 검은 점으로 뭉개진다.
      그래서 '선명한 문서'와 '흑백 스캔' 모두 종이를 완전 순백(255)으로 클리핑한다.
@@ -1090,20 +1093,25 @@
          휘도를 이 종이 밝기로 나눈 '비율'(종이=1.0)을 두 번 반복하면
          종이 바탕이 화면 어디서나 0.99 안팎으로 평평해진다.
       2) 비율 0.945 이상은 곧바로 순백(255) — 종이 질감·미세 잡음이 남지 않는다.
-      3) 그 아래는 (0.945 → 0.78) 구간을 잉크 곡선으로 펴서 글자·표 선·도장·QR만
-         진하게 남긴다. 홀로 떨어진 옅은 점(먼지·JPEG 잡음)은 지운다.
-      4) 원래 색을 살려 밝기만 잉크 곡선에 맞추므로 빨간 도장은 붉게 남는다.
-      5) 흑백 스캔은 같은 비율 위에서 0.90 미만을 검정으로 끊고, 1픽셀짜리 점은 지운다.
+      3) 0.945 → 0.62 구간을 **선형**에 가깝게 펴서(γ=1) 글자·표 선·도장·QR을 남긴다.
+         v1.10.4는 같은 구간을 0.82에서 끊고 γ=0.5로 어둡게 끌어내려,
+         글자 테두리의 안티앨리어싱 화소까지 잉크가 되어 획이 1~2px씩 굵어졌다.
+         이제 경계를 0.62까지 내려 잉크 곡선이 '진짜 획의 자리'에만 걸린다.
+      4) 잉크 지도의 **50% 지점은 그대로 두고 경계만 세운다**(SHARP_KNEE).
+         팩스가 회색을 다시 1비트로 끊을 때 획 두께가 바뀌지 않는다.
+      5) 원래 색을 살려 밝기만 잉크 곡선에 맞추므로 빨간 도장은 붉게 남는다.
+      6) 흑백 스캔은 같은 비율 위에서 0.78 미만을 검정으로 끊고, 1픽셀짜리 점은 지운다.
      전역 히스토그램 스트레치와 달리 화소마다 자기 주변 종이를 기준으로 삼으므로
      그림자 진 쪽이 시커멓게 뭉개지지 않고, 배경은 순백으로 날아간다.
   */
   const PAPER_PASS = 2;      // 종이 밝기 지도 반복 횟수
   const SHARP_HI = 0.945;    // 국소 종이의 94.5% 이상 → 순백(255)
-  const SHARP_LO = 0.82;     // 82% 이하 → 완전 잉크
-  const SHARP_GAM = 0.5;     // 잉크 곡선(1보다 작을수록 진하게)
-  const SPECK_LIGHT = 0.55;  // 이보다 옅은 잉크가
-  const SPECK_CORE = 0.78;   // 주변에 진한 잉크 없이 홀로 있으면 먼지로 보고 지운다
-  const BW_CUT = 0.88;       // 흑백 스캔: 국소 종이의 90% 미만 → 검정
+  const SHARP_LO = 0.62;     // 62% 이하 → 완전 잉크 (v1.12.1: 82%→62%. 곡선을 넓게 펴서 횵이 굵어지지 않게)
+  const SHARP_GAM = 1.0;     // 잉크 곡선(1보다 작으면 진하게·굵게, 크면 얇게)
+  const SHARP_KNEE = 1.45;   // 50% 지점은 그대로 두고 경계만 세우는 S자 강조(모바일팩스 1비트 변환 대비)
+  const SPECK_LIGHT = 0.30;  // 이보다 옅은 잉크가
+  const SPECK_CORE = 0.62;   // 주변에 진한 잉크 없이 홀로 있으면 먼지로 보고 지운다
+  const BW_CUT = 0.78;       // 흑백 스캔: 국소 종이의 78% 미만 → 검정 (v1.12.1: 88%→78%)
   const NEAR_R = 3;          // 가까운 배경 반경(격자 칸) ≈ 화면 24~96px
   const FAR_R = 10;          // 먼 배경 반경(격자 칸) ≈ 화면 80~320px
   const FAR_FLOOR = 0.85;    // 먼 배경은 이 비율까지만 신뢰(그림자 그라데이션 보호)
@@ -1112,10 +1120,10 @@
     const n = W * H;
     if (!n || W < 2 || H < 2) return;
 
-    // 0) 휘도
-    const lum = new Float32Array(n);
+    // 0) 휘도 (0~255, 잉크를 다시 칠할 때의 원래 밝기)
+    const lum = new Uint8Array(n);
     for (let i = 0, p = 0; i < n; i++, p += 4) {
-      lum[i] = d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114;
+      lum[i] = (d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114 + 0.5) | 0;
     }
 
     // 1) 조명·그림자 제거 — 국소 종이 대비 비율(종이=1)을 두 번 반복
@@ -1135,16 +1143,21 @@
       wr /= wl; wg /= wl; wb /= wl;
     }
 
-    // 3) 잉크 지도 t (0=종이, 1=완전 잉크)
-    const t = new Float32Array(n);
+    // 3) 잉크 지도 t (0=종이, 255=완전 잉크) — Uint8로 두어 2600px에서도 메모리를 아긴다
+    const t = new Uint8Array(n);
     const span = SHARP_HI - SHARP_LO;
     for (let i = 0; i < n; i++) {
       const r = ratio[i];
-      if (mode === 'bw') { t[i] = r < BW_CUT ? 1 : 0; continue; }
+      if (mode === 'bw') { t[i] = r < BW_CUT ? 255 : 0; continue; }
       let v = (SHARP_HI - r) / span;
       if (v <= 0) { t[i] = 0; continue; }
       if (v > 1) v = 1;
-      t[i] = Math.pow(v, SHARP_GAM);
+      let ink = SHARP_GAM === 1 ? v : Math.pow(v, SHARP_GAM);
+      if (SHARP_KNEE !== 1) {
+        ink = (ink - 0.5) * SHARP_KNEE + 0.5;   // 50%는 고정, 경계만 세운다
+        if (ink < 0) ink = 0; else if (ink > 1) ink = 1;
+      }
+      t[i] = (ink * 255 + 0.5) | 0;
     }
     if (mode === 'bw') despeckleDots(t, W, H);
     else despeckle(t, W, H);
@@ -1153,7 +1166,7 @@
     for (let i = 0, p = 0; i < n; i++, p += 4) {
       if (mask && !mask[i]) continue;
       const ti = t[i];
-      if (mode === 'bw' || ti <= 0) {
+      if (mode === 'bw' || ti === 0) {
         // 흑백 스캔은 완전한 0/255, 문서 모드는 종이를 순백으로
         const v = mode === 'bw' ? (ti > 0 ? 0 : 255) : 255;
         d[p] = d[p + 1] = d[p + 2] = v;
@@ -1161,7 +1174,7 @@
         continue;
       }
       const L = lum[i] > 1 ? lum[i] : 1;
-      const k = (255 * (1 - ti)) / L;
+      const k = (255 * (1 - ti / 255)) / L;
       d[p] = d[p] * wr * k;
       d[p + 1] = d[p + 1] * wg * k;
       d[p + 2] = d[p + 2] * wb * k;
@@ -1297,13 +1310,14 @@
   // 옅은 잉크가 주변에 진한 잉크 없이 홀로 떨어진 점이면 지운다(먼지·JPEG 잡음)
   function despeckle(t, W, H) {
     const src = t.slice();
+    const light = SPECK_LIGHT * 255, core = SPECK_CORE * 255;
     for (let y = 0; y < H; y++) {
       const row = y * W;
       for (let x = 0; x < W; x++) {
         const i = row + x, v = src[i];
-        if (v <= 0 || v >= SPECK_LIGHT) continue;
+        if (v <= 0 || v >= light) continue;
         let mx = 0;
-        for (let dy = -1; dy <= 1 && mx < SPECK_CORE; dy++) {
+        for (let dy = -1; dy <= 1 && mx < core; dy++) {
           const yy = y + dy;
           if (yy < 0 || yy >= H) continue;
           const rr = yy * W;
@@ -1314,7 +1328,7 @@
             if (w > mx) mx = w;
           }
         }
-        if (mx < SPECK_CORE) t[i] = 0;
+        if (mx < core) t[i] = 0;
       }
     }
   }
