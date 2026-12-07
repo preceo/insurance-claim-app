@@ -4,6 +4,7 @@
    - 자동 여백 맞춤: 축소 이미지에서 문서 경계를 찾아 네 꼭짓점을 자동 배치
      (그레이스케일 → 블러 → Otsu 이분할 → 최대 연결영역 → 볼록 껍질 → 최대면적 사각형 → 에지 스냅)
    - 90° 좌/우 회전, 보정 모드(원본 컬러 · 선명한 문서 · 흑백 스캔)
+   - v1.10.3: 문서 보정을 국소 배경 정규화(그림자 제거) + 대비 곡선/Sauvola 로 교체
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -1020,71 +1021,245 @@
     return out;
   }
 
-  /* ---------------- 문서 보정(레벨 · 이진화) ---------------- */
+  /* ---------------- 문서 보정(그림자 제거 · 대비 · 이진화) --------------
+     v1.10.3 — 모바일팩스 수준 문서 보정.
+      1) 종이색 배경을 국소적으로 추정: 블록 평균 → 최대값 필터(가는 글자·선 제거)
+         → 박스 블러 → 쌍선형 업샘플. 그림자·조명 얼룩이 곧 '종이 밝기 지도'가 된다.
+      2) 화소 ÷ 배경 × 255 로 나눠 조명을 없앤다(채널별 → 도장·색 인쇄의 색조 유지).
+      3) 종이 대비 55% 아래는 검정, 97% 이상은 순백으로 펴는 대비 곡선 + 약한 언샤프.
+      4) 흑백 스캔은 같은 정규화 위에 Sauvola 적응 이진화(창 평균·표준편차).
+     전역 히스토그램 스트레치와 달리 화소마다 자기 주변 종이를 기준으로 삼으므로
+     그림자 진 쪽이 시커멓게 뭉개지지 않고, 배경은 순백으로 날아간다.
+  */
+  const BG_FLOOR = 10;     // 배경 밝기 하한 — 이보다 어두우면 복구 불가로 본다
+  const GAIN_MAX = 20;     // 최대 증폭(아주 어두운 그림자에서 잡음이 폭주하지 않게)
+  const TONE_LO = 0.55;    // 종이 밝기의 55%보다 어두우면 잉크(검정)
+  const TONE_HI = 0.97;    // 97% 이상은 순백
+  const SHARP_AMT = 0.35;  // 언샤프 세기(작은 글씨·가는 선 보존)
+
   function enhancePixels(d, W, H, mode, mask) {
     const n = W * H;
-    const gray = new Uint8Array(n);
-    for (let i = 0, p = 0; i < n; i++, p += 4) {
-      gray[i] = (d[p] * 299 + d[p + 1] * 587 + d[p + 2] * 114) / 1000;
-    }
-    if (mode === 'bw') { bradley(d, gray, W, H, mask); return; }
+    if (!n || W < 2 || H < 2) return;
+    const B = buildBackground(d, W, H);
+    const gw = B.gw, gh = B.gh, step = B.step, planes = B.planes;
 
-    const hist = new Uint32Array(256);
-    let total = 0;
-    for (let i = 0; i < n; i++) {
-      if (mask && !mask[i]) continue;
-      hist[gray[i]]++;
-      total++;
+    // x축 보간 계수는 한 번만
+    const gx0 = new Int32Array(W), gx1 = new Int32Array(W), gxf = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      let g = x / step - 0.5;
+      if (g < 0) g = 0; else if (g > gw - 1) g = gw - 1;
+      const i0 = Math.floor(g);
+      gx0[x] = i0;
+      gx1[x] = Math.min(i0 + 1, gw - 1);
+      gxf[x] = g - i0;
     }
-    if (!total) return;
-    const clip = Math.max(1, Math.floor(total * 0.02));
-    let acc = 0, a0 = 0, a1 = 255;
-    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= clip) { a0 = v; break; } }
-    acc = 0;
-    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= clip) { a1 = v; break; } }
-    if (a1 - a0 < 24) return;
-    const span = a1 - a0;
-    const lut = new Uint8ClampedArray(256);
-    for (let v = 0; v < 256; v++) {
-      const t = clamp((v - a0) / span, 0, 1);
-      lut[v] = Math.round(255 * t);
+
+    const lum = new Uint8ClampedArray(n);
+    const bgG = new Uint8Array(n);
+    const R = planes[0], G = planes[1], Bb = planes[2];
+
+    // 1) 채널별 배경 나눗셈(조명 제거) + 휘도 저장
+    for (let y = 0; y < H; y++) {
+      let gy = y / step - 0.5;
+      if (gy < 0) gy = 0; else if (gy > gh - 1) gy = gh - 1;
+      const j0 = Math.floor(gy), jf = gy - j0, j1 = Math.min(j0 + 1, gh - 1);
+      const r0 = j0 * gw, r1 = j1 * gw;
+      const w00 = 1 - jf, w01 = jf;
+      const row = y * W, dp = row * 4;
+      for (let x = 0; x < W; x++) {
+        const a0 = gx0[x], a1 = gx1[x], f = gxf[x], g0 = 1 - f;
+        const q00 = g0 * w00, q10 = f * w00, q01 = g0 * w01, q11 = f * w01;
+        let bR = R[r0 + a0] * q00 + R[r0 + a1] * q10 + R[r1 + a0] * q01 + R[r1 + a1] * q11;
+        let bG = G[r0 + a0] * q00 + G[r0 + a1] * q10 + G[r1 + a0] * q01 + G[r1 + a1] * q11;
+        let bB = Bb[r0 + a0] * q00 + Bb[r0 + a1] * q10 + Bb[r1 + a0] * q01 + Bb[r1 + a1] * q11;
+        if (bR < BG_FLOOR) bR = BG_FLOOR;
+        if (bG < BG_FLOOR) bG = BG_FLOOR;
+        if (bB < BG_FLOOR) bB = BG_FLOOR;
+        const p = dp + x * 4;
+        const nr = d[p] * Math.min(255 / bR, GAIN_MAX);
+        const ng = d[p + 1] * Math.min(255 / bG, GAIN_MAX);
+        const nb = d[p + 2] * Math.min(255 / bB, GAIN_MAX);
+        const i = row + x;
+        bgG[i] = bG > 255 ? 255 : bG;
+        const l = nr * 0.299 + ng * 0.587 + nb * 0.114;
+        lum[i] = l > 255 ? 255 : l;
+        if (!mask || mask[i]) {
+          d[p] = nr > 255 ? 255 : nr;
+          d[p + 1] = ng > 255 ? 255 : ng;
+          d[p + 2] = nb > 255 ? 255 : nb;
+        }
+      }
     }
-    for (let i = 0, p = 0; i < n; i++, p += 4) {
-      if (mask && !mask[i]) continue;
-      d[p] = lut[d[p]];
-      d[p + 1] = lut[d[p + 1]];
-      d[p + 2] = lut[d[p + 2]];
+
+    if (mode === 'bw') { sauvola(d, lum, bgG, W, H, mask); return; }
+    sharpenTone(d, lum, bgG, W, H, mask);
+  }
+
+  // 종이색 배경 지도: 블록 평균 → 최대값 필터(잉크 제거) → 3x3 평균 → 격자
+  function buildBackground(d, W, H) {
+    const step = clamp(Math.round(Math.min(W, H) / 120), 4, 16);
+    const gw = Math.max(2, Math.ceil(W / step)), gh = Math.max(2, Math.ceil(H / step));
+    const cn = gw * gh;
+    const R = new Float32Array(cn), G = new Float32Array(cn), B = new Float32Array(cn);
+    const cnt = new Float32Array(cn);
+    for (let y = 0; y < H; y++) {
+      const row = y * W * 4, by = Math.min(gh - 1, (y / step) | 0);
+      for (let x = 0; x < W; x++) {
+        const p = row + x * 4, bi = by * gw + Math.min(gw - 1, (x / step) | 0);
+        R[bi] += d[p]; G[bi] += d[p + 1]; B[bi] += d[p + 2]; cnt[bi]++;
+      }
+    }
+    for (let i = 0; i < cn; i++) {
+      const c = cnt[i] || 1;
+      R[i] /= c; G[i] /= c; B[i] /= c;
+    }
+    // 최대값 필터 반경 3(격자) ≈ 화면 24~96px — QR·도장의 흰 모듈까지 배경으로 잡는다
+    const planes = [R, G, B].map((a) => smooth3(maxFilter3(a, gw, gh, 3), gw, gh));
+    return { planes: planes, gw: gw, gh: gh, step: step };
+  }
+
+  function maxFilter3(src, gw, gh, r) {
+    const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw;
+      for (let x = 0; x < gw; x++) {
+        let m = 0;
+        for (let k = -r; k <= r; k++) {
+          let xx = x + k; if (xx < 0) xx = 0; else if (xx > gw - 1) xx = gw - 1;
+          const v = src[row + xx]; if (v > m) m = v;
+        }
+        tmp[row + x] = m;
+      }
+    }
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        let m = 0;
+        for (let k = -r; k <= r; k++) {
+          let yy = y + k; if (yy < 0) yy = 0; else if (yy > gh - 1) yy = gh - 1;
+          const v = tmp[yy * gw + x]; if (v > m) m = v;
+        }
+        out[y * gw + x] = m;
+      }
+    }
+    return out;
+  }
+
+  function smooth3(src, gw, gh) {
+    const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw;
+      for (let x = 0; x < gw; x++) {
+        const a = src[row + (x > 0 ? x - 1 : 0)];
+        const b = src[row + x];
+        const c = src[row + (x < gw - 1 ? x + 1 : gw - 1)];
+        tmp[row + x] = (a + b + c) / 3;
+      }
+    }
+    for (let y = 0; y < gh; y++) {
+      const up = (y > 0 ? y - 1 : 0) * gw, dn = (y < gh - 1 ? y + 1 : gh - 1) * gw, cur = y * gw;
+      for (let x = 0; x < gw; x++) out[cur + x] = (tmp[up + x] + tmp[cur + x] + tmp[dn + x]) / 3;
+    }
+    return out;
+  }
+
+  // 대비 곡선 + 약한 언샤프(3x3 평균 기준). 깊은 그림자는 잡음을 눌러 평탄하게.
+  function sharpenTone(d, lum, bgG, W, H, mask) {
+    const span = TONE_HI - TONE_LO;
+    let hPrev = new Float32Array(W), hCur = new Float32Array(W), hNext = new Float32Array(W);
+    const hblur = (y, out) => {
+      const yy = y < 0 ? 0 : (y > H - 1 ? H - 1 : y);
+      const row = yy * W;
+      for (let x = 0; x < W; x++) {
+        const a = lum[row + (x > 0 ? x - 1 : 0)];
+        const b = lum[row + x];
+        const c = lum[row + (x < W - 1 ? x + 1 : W - 1)];
+        out[x] = (a + b + c) / 3;
+      }
+    };
+    hblur(0, hPrev); hblur(0, hCur); hblur(1, hNext);
+
+    for (let y = 0; y < H; y++) {
+      if (y > 0) {
+        const t = hPrev; hPrev = hCur; hCur = hNext; hNext = t;
+        hblur(y + 1, hNext);
+      }
+      const row = y * W, dp = row * 4;
+      for (let x = 0; x < W; x++) {
+        const i = row + x;
+        if (mask && !mask[i]) continue;
+        const l = lum[i];
+        const b = (hPrev[x] + hCur[x] + hNext[x]) / 3;
+        const bg = bgG[i] < BG_FLOOR ? BG_FLOOR : bgG[i];
+        let gain = 255 / bg;
+        if (gain > GAIN_MAX) gain = GAIN_MAX;
+        let wsh = (gain - 4) / 8;
+        if (wsh < 0) wsh = 0; else if (wsh > 1) wsh = 1;
+        const e = l + (b - l) * wsh * 0.85;          // 복구가 어려운 영역의 잡음 억제
+        let s = e + SHARP_AMT * (e - b);             // 약한 언샤프
+        if (s < 0) s = 0; else if (s > 255) s = 255;
+        let t = (s / 255 - TONE_LO) / span;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const k = s > 0.5 ? (t * 255) / s : t * 255;
+        const p = dp + x * 4;
+        let r = d[p] * k, g = d[p + 1] * k, bl = d[p + 2] * k;
+        let ww = (bg - 16) / 12;                     // 거의 검은 그림자 → 흰 종이로
+        if (ww < 1) {
+          if (ww < 0) ww = 0;
+          const wv = 255 * (1 - ww);
+          r = r * ww + wv; g = g * ww + wv; bl = bl * ww + wv;
+        }
+        d[p] = r > 255 ? 255 : r;
+        d[p + 1] = g > 255 ? 255 : g;
+        d[p + 2] = bl > 255 ? 255 : bl;
+      }
     }
   }
 
-  function bradley(d, gray, W, H, mask) {
-    const w1 = W + 1;
-    const integral = new Uint32Array(w1 * (H + 1));
-    for (let y = 0; y < H; y++) {
-      let rowSum = 0;
-      const row = (y + 1) * w1;
-      const prev = y * w1;
-      const base = y * W;
-      for (let x = 0; x < W; x++) {
-        rowSum += gray[base + x];
-        integral[row + x + 1] = integral[prev + x + 1] + rowSum;
-      }
+  // Sauvola 적응 이진화 — 창 안 평균·표준편차로 임계값을 정한다(그림자·얼룩에 강함)
+  function sauvola(d, lum, bgG, W, H, mask) {
+    const span = TONE_HI - TONE_LO;
+    // 대비 곡선만 먼저 적용(임계값이 종이/잉크 기준이 되도록)
+    for (let i = 0, n = W * H; i < n; i++) {
+      let t = (lum[i] / 255 - TONE_LO) / span;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      lum[i] = t * 255;
     }
-    const r = Math.max(8, Math.round(Math.min(W, H) / 24));
-    const keep = 0.86; // 국소 평균의 86%보다 어두우면 글자(검정)
+    const r = clamp(Math.round(Math.min(W, H) / 40), 8, 40);
+    const kk = 0.26, RR = 128;
+    const colSum = new Float64Array(W), colSq = new Float64Array(W);
     for (let y = 0; y < H; y++) {
-      const y0 = y - r > 0 ? y - r : 0;
-      const y1 = y + r < H - 1 ? y + r : H - 1;
-      const rowTop = y0 * w1, rowBot = (y1 + 1) * w1;
+      const addY = y + r, remY = y - r - 1;
+      if (addY < H) {
+        const rw = addY * W;
+        for (let x = 0; x < W; x++) { const v = lum[rw + x]; colSum[x] += v; colSq[x] += v * v; }
+      }
+      if (remY >= 0) {
+        const rw = remY * W;
+        for (let x = 0; x < W; x++) { const v = lum[rw + x]; colSum[x] -= v; colSq[x] -= v * v; }
+      }
+      const top = y - r < 0 ? 0 : y - r;
+      const bot = y + r > H - 1 ? H - 1 : y + r;
+      const areaY = bot - top + 1;
+      const xr = r > W - 1 ? W - 1 : r;
+      let sum = 0, sq = 0;
+      for (let x = 0; x <= xr; x++) { sum += colSum[x]; sq += colSq[x]; }
+      const row = y * W, dp = row * 4;
       for (let x = 0; x < W; x++) {
-        const x0 = x - r > 0 ? x - r : 0;
-        const x1 = x + r < W - 1 ? x + r : W - 1;
-        const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-        const sum = integral[rowBot + x1 + 1] - integral[rowTop + x1 + 1]
-          - integral[rowBot + x0] + integral[rowTop + x0];
-        const v = gray[y * W + x] * area <= sum * keep ? 0 : 255;
-        const p = (y * W + x) * 4;
-        if (mask && !mask[y * W + x]) continue;
+        const xa = x - r < 0 ? 0 : x - r;
+        const xb = x + r > W - 1 ? W - 1 : x + r;
+        const area = (xb - xa + 1) * areaY;
+        const mean = sum / area;
+        let varr = sq / area - mean * mean;
+        if (varr < 0) varr = 0;
+        const std = Math.sqrt(varr);
+        const T = mean * (1 + kk * (std / RR - 1));
+        const i = row + x;
+        const addX = x + r + 1, remX = x - r;
+        if (addX < W) { sum += colSum[addX]; sq += colSq[addX]; }
+        if (remX >= 0) { sum -= colSum[remX]; sq -= colSq[remX]; }
+        if (mask && !mask[i]) continue;
+        const v = bgG[i] < 16 ? 255 : (lum[i] < T ? 0 : 255);
+        const p = dp + x * 4;
         d[p] = d[p + 1] = d[p + 2] = v;
         d[p + 3] = 255;
       }
@@ -1096,6 +1271,8 @@
     isOpen: () => S.active,
     modeLabel: (m) => MODE_LABEL[m] || '',
     // 검증용: 임의의 ImageData에서 문서 경계 감지만 따로 돌린다
-    detect: (imgData, w, h) => detectQuad(imgData, w, h)
+    detect: (imgData, w, h) => detectQuad(imgData, w, h),
+    // 검증용: 임의의 ImageData에 문서 보정(그림자 제거·이진화)만 따로 돌린다
+    enhance: (imgData, w, h, mode) => enhancePixels(imgData.data, w, h, mode)
   };
 })();
