@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.9.0b" />
+<link rel="stylesheet" href="styles.css?v=1.10.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -422,6 +422,12 @@
       <label class="field"><span>연락처</span><input id="cPhone" type="tel" placeholder="010-0000-0000" /></label>
     </div>
     <label class="field"><span>주민번호 13자리</span><input id="cRrn" type="text" inputmode="numeric" maxlength="14" placeholder="800101-1234567" /></label>
+    <label class="field"><span>가족 대표 <em>동명이인 구분·계약자 추천에 씁니다</em></span>
+      <div class="family-head-row">
+        <input id="cFamilyHead" type="text" placeholder="예: 홍길동 (부) 또는 대표자 이름" />
+        <button id="btnPickFamily" class="btn btn-ghost btn-sm" type="button">고객에게서 고르기</button>
+      </div>
+    </label>
     <label class="field"><span>주소</span><input id="cAddress" type="text" /></label>
     <label class="field"><span>이메일</span><input id="cEmail" type="email" /></label>
     <div class="field-grid">
@@ -564,7 +570,7 @@
   <div class="modal-card wide">
     <div class="modal-head">
       <div>
-        <h3>👥 시트에서 고객 불러오기</h3>
+        <h3 id="impTitle">👥 시트에서 고객 불러오기</h3>
         <p class="modal-sub" id="impSub">이름 · 전화번호로 검색하고, 고객을 누르면 폼에 자동으로 채워집니다.</p>
       </div>
       <button id="impClose" class="icon-btn close-x" title="닫기">✕</button>
@@ -572,7 +578,7 @@
     <div class="search-wrap">
       <input id="impSearch" type="search" placeholder="이름 · 전화번호" autocomplete="off" />
     </div>
-    <div class="row-btns">
+    <div class="row-btns" id="impRowBtns">
       <button id="impReload" class="btn btn-ghost btn-sm">🔄 시트에서 새로고침</button>
       <button id="impOpenSheet" class="btn btn-ghost btn-sm">☁️ 연동 설정</button>
     </div>
@@ -641,7 +647,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.9.0b"></script>
-<script src="app.js?v=1.9.0b"></script>
+<script src="crop.js?v=1.10.0"></script>
+<script src="app.js?v=1.10.0"></script>
 </body>
 </html>

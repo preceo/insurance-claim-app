@@ -142,6 +142,34 @@ html, body {
 .cust-top { display: flex; align-items: center; gap: 8px; }
 .cust-name { font-size: 16px; font-weight: 800; }
 .cust-badge { font-size: 10px; padding: 2px 7px; border-radius: 99px; background: #eef2f6; color: var(--muted); }
+/* 동명이인 배지·생년·성별 태그 (v1.10) */
+.cust-dup {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin: 0 0 8px; padding: 3px 9px; border-radius: 99px;
+  background: #fff4e2; border: 1px solid #f4dcb4; color: #8a5a00;
+  font-size: 11px; font-weight: 800;
+}
+.cust-tag {
+  font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 99px;
+  background: #eaf1f9; color: #2f4f74; border: 1px solid #d8e4f2;
+  white-space: nowrap;
+}
+.cust-meta2 { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
+.cust-fam { color: #0e6b5c; font-weight: 700; }
+.cust-addr { color: #6a7a8d; }
+/* 가족 대표 입력칸 + 고객에서 고르기 (v1.10) */
+.field > span em { font-style: normal; font-weight: 600; color: var(--muted); font-size: 11px; margin-left: 4px; }
+.family-head-row { display: flex; align-items: stretch; gap: 8px; }
+.family-head-row input { flex: 1 1 auto; min-width: 0; }
+.family-head-row .btn { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 380px) {
+  .family-head-row { flex-wrap: wrap; }
+  .family-head-row .btn { width: 100%; }
+}
+/* 확인창 줄바꿈 — 동명이인 확인 문구가 여러 줄로 보이게 */
+#confirmMsg { white-space: pre-line; word-break: keep-all; }
+.confirm-card .modal-actions { flex-wrap: wrap; }
+.confirm-card .modal-actions .btn { white-space: nowrap; }
 .cust-edit { margin-left: auto; border: 0; background: none; font-size: 15px; cursor: pointer; }
 .cust-rrn-row {
   display: flex; align-items: center; gap: 8px; margin-top: 8px;

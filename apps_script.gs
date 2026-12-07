@@ -1,5 +1,5 @@
 /*************************************************************
- * 클레임메이트 · 구글 시트 중계 스크립트 (v1.6.0)  — 저장소 공용판
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.7.0)  — 저장소 공용판
  * 시트: 「클레임메이트 고객·청구 관리」
  *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
@@ -28,10 +28,10 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.6.0';
+var VERSION = '1.7.0';
 
 var HEADERS = {
-  '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일'],
+  '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일', '가족대표'],
   '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각',
                '진행상태', '진행메모']
 };
@@ -190,6 +190,7 @@ function listCustomers_() {
       job: str_(o['직업']),
       bank: str_(o['은행명']),
       account: str_(o['계좌번호']),
+      familyHead: str_(o['가족대표']),
       memo: str_(o['메모']),
       createdAt: str_(o['등록일']),
       updatedAt: str_(o['수정일'])
@@ -243,15 +244,25 @@ function upsertCustomer_(c, dates) {
       var cell = sh.getRange(found._row, col + 1).setValue(val);
       if ((TEXT_COLS[T_CUSTOMERS] || []).indexOf(col + 1) >= 0) cell.setNumberFormat('@');
     });
+    // 가족 대표(v1.7.0) — 지웠을 때도 반영해야 하므로 별도로 쓴다 (값이 아예 없으면 건드리지 않음)
+    if (c.familyHead !== undefined && c.familyHead !== null) {
+      var famCol = map['가족대표'];
+      if (famCol >= 0) sh.getRange(found._row, famCol + 1).setValue(str_(c.familyHead));
+    }
     return { status: 'updated', row: found._row, name: name,
              rrn: rrn ? fmtRrn_(rrn) : str_(found['주민등록번호']) };
   }
 
   var row = [name, rrn ? fmtRrn_(rrn) : '', fmtPhone_(c.phone), str_(c.address),
              str_(c.job), str_(c.bank), str_(c.account), str_(c.memo),
-             dates.day, dates.stamp];
+             dates.day, dates.stamp, str_(c.familyHead)];
   sh.appendRow(row);
   var newRow = sh.getLastRow();
+  // 가족대표 열이 기본 위치(11번째)와 다르면 그 열에 다시 써 준다 (기존 시트에 다른 열이 더 있어도 어긋나지 않게)
+  var famIdx = headerMap_(sh, H)['가족대표'];
+  if (famIdx >= 0 && famIdx !== H.length - 1) {
+    sh.getRange(newRow, famIdx + 1).setValue(str_(c.familyHead));
+  }
   (TEXT_COLS[T_CUSTOMERS] || []).forEach(function (col) {
     sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
   });
@@ -335,6 +346,7 @@ function doGet(e) {
         var bodyG = {
           action: 'saveClaim', name: p.name, rrn: p.rrn, phone: p.phone,
           address: p.address, job: p.job, bank: p.bank, account: p.account,
+          familyHead: p.familyHead,
           memo: p.memo, insurers: p.insurers, treatType: p.treatType,
           accidentDate: p.accidentDate, hospital: p.hospital, diagnosis: p.diagnosis,
           status: p.status, statusMemo: p.statusMemo
@@ -373,7 +385,8 @@ function doPost(e) {
     if (action === 'saveCustomer') {
       var dates0 = nowDates_();
       var c0 = { name: body.name, rrn: body.rrn, phone: body.phone, address: body.address,
-                 job: body.job, bank: body.bank, account: body.account, memo: body.memo };
+                 job: body.job, bank: body.bank, account: body.account, memo: body.memo,
+                 familyHead: body.familyHead };
       if (!str_(c0.name)) return json_({ ok: false, error: '이름이 없습니다.' });
       var r0 = upsertCustomer_(c0, dates0);
       return json_({ ok: true, customer: r0, version: VERSION });
@@ -399,7 +412,8 @@ function saveClaim_(b) {
     job: b.job || '',
     bank: b.bank || '',
     account: b.account || '',
-    memo: b.memo || ''
+    memo: b.memo || '',
+    familyHead: b.familyHead
   };
   var customer = upsertCustomer_(c, dates);
   var history = addHistory_(c, b, dates, customer.rrn);

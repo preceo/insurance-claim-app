@@ -12,6 +12,7 @@
    - v1.8.1: 메리츠화재 1p 예금주 주민번호·피보험자와의 관계 기입 · 하단 성명·서명 칸 중앙 정렬
    - v1.8.3: 청구이력 개별 삭제(🗑) · 이 기기 기록 비우기
    - v1.9.0: 청구이력 진행상태 대시보드(이번 달·상태별 건수 칩) · 통합 검색 · 카드별 상태 변경·진행 메모
+   - v1.10.0: 고객 가족 대표(familyHead) 입력·배지·검색 · 동명이인 확인(생년·성별 태그, ⚠️ 동명이인 배지, 중복 등록 확인창, 주소 요약)
    ============================================================ */
 (function () {
   'use strict';
@@ -23,7 +24,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.9.0';
+  const APP_VERSION = '1.10.0';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -327,6 +328,7 @@
       return this.jsonp({
         action: 'saveClaim', name: b.name, rrn: b.rrn, phone: b.phone,
         address: b.address, job: b.job, bank: b.bank, account: b.account,
+        familyHead: b.familyHead || '',
         memo: b.memo, insurers: (b.insurers || []).join(','), treatType: b.treatType,
         accidentDate: b.accidentDate, hospital: b.hospital, diagnosis: b.diagnosis,
         status: b.status, statusMemo: b.statusMemo
@@ -351,6 +353,7 @@
       name: String(c.name || '').trim(),
       rrn: digitsOnly(c.rrn || c.rrnText || ''),
       phone: String(c.phone || '').trim(),
+      familyHead: String(c.familyHead || '').trim(),
       address: String(c.address || '').trim(),
       job: String(c.job || '').trim(),
       bank: String(c.bank || '').trim(),
@@ -537,12 +540,18 @@
   /* ---------------- 시트/기기 고객 불러오기 ---------------- */
   let impMode = 'select';
   function openImportModal(mode) {
-    impMode = (mode === 'fill' || mode === 'contractor') ? mode : 'select';
+    impMode = (mode === 'fill' || mode === 'contractor' || mode === 'family') ? mode : 'select';
+    const titleEl = $('#impTitle');
+    if (titleEl) titleEl.textContent = impMode === 'family' ? '👨‍👩‍👧 가족 대표 고르기' : '👥 시트에서 고객 불러오기';
     $('#impSub').textContent = impMode === 'fill'
       ? '고객을 누르면 아래 입력칸에 이름·주민번호·전화번호·주소·직업·계좌가 채워집니다.'
       : impMode === 'contractor'
         ? '계약자로 쓸 분을 고르면 성명·주민번호와 계좌가 계약자 칸에 채워집니다. (이 기기 고객 · 시트 고객)'
-        : '이름 · 전화번호로 검색하고, 고객을 누르면 2단계 고객으로 불러옵니다.';
+        : impMode === 'family'
+          ? '가족 대표로 쓸 분을 누르면 가족 대표 칸에 이름이 들어갑니다. 관계는 (부)·(모)처럼 덧붙일 수 있습니다. (이 기기 고객 · 시트 고객)'
+          : '이름 · 전화번호로 검색하고, 고객을 누르면 2단계 고객으로 불러옵니다.';
+    // 가족 대표 고르기는 이 기기 목록이 기준이라 시트 새로고침·연동 설정 줄은 숨긴다
+    if ($('#impRowBtns')) $('#impRowBtns').classList.toggle('hidden', impMode === 'family');
     $('#impSearch').value = '';
     $('#importModal').classList.remove('hidden');
     renderImportList();
@@ -581,12 +590,72 @@
     return out;
   }
 
+  /* 가족 대표 후보 — 이 기기 고객 + 시트 고객 (수정 중인 고객 본인은 뺀다) */
+  function familyCandidates() {
+    const out = [];
+    const seen = {};
+    const add = (c, where) => {
+      if (!c || !c.name) return;
+      const digits = digitsOnly(c.rrn || rrnOf(c));
+      const key = nameKey(c.name) + '|' + (digits || digitsOnly(c.phone));
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({
+        name: c.name, rrn: digits, phone: c.phone || '', familyHead: c.familyHead || '',
+        birth: birthGenderOf(c), where: where
+      });
+    };
+    state.customers.forEach((c) => { if (!editing || c.id !== editing.id) add(c, '기기'); });
+    (state.sheet.customers || []).forEach((c) => add(c, '시트'));
+    return out;
+  }
+
+  function chooseFamilyHead(c) {
+    if (!c || !c.name) return;
+    const el = $('#cFamilyHead');
+    if (el) el.value = c.name;
+    closeImportModal();
+    toast(c.name + ' 님을 가족 대표로 넣었습니다. 관계는 (부)처럼 덧붙일 수 있습니다.', 3000);
+  }
+
   function renderImportList() {
     const box = $('#impList');
     if (!box) return;
     const q = ($('#impSearch').value || '').trim().toLowerCase();
     const qd = digitsOnly(q);
     box.innerHTML = '';
+
+    if (impMode === 'family') {
+      let list = familyCandidates();
+      if (q) {
+        list = list.filter((c) => {
+          if (String(c.name).toLowerCase().indexOf(q) >= 0) return true;
+          if (String(c.familyHead || '').toLowerCase().indexOf(q) >= 0) return true;
+          if (qd && digitsOnly(c.phone).indexOf(qd) >= 0) return true;
+          return false;
+        });
+      }
+      $('#impCount').textContent = q ? '검색 결과 ' + list.length + '건' : '저장된 고객 ' + list.length + '명';
+      if (!list.length) {
+        box.innerHTML = '<div class="empty-state">' + (q
+          ? '검색 결과가 없습니다.<br>성함 또는 연락처로 다시 검색하세요.'
+          : '고를 고객이 없습니다.<br>가족 대표 칸에 이름을 직접 입력해도 됩니다.') + '</div>';
+        return;
+      }
+      list.slice(0, 60).forEach((c) => {
+        const item = document.createElement('button');
+        item.className = 'imp-item';
+        item.innerHTML =
+          '<div class="imp-body"><div class="imp-name">' + esc(c.name) +
+            '<span class="imp-badge">' + esc(c.where) + '</span>' +
+            (c.birth ? '<span class="imp-badge">' + esc(c.birth.label) + '</span>' : '') + '</div>' +
+          '<div class="imp-meta">' + esc([c.phone, c.familyHead ? '가족대표 ' + c.familyHead : ''].filter(Boolean).join(' · ') || '—') + '</div></div>' +
+          '<span class="imp-go">고르기 ›</span>';
+        item.addEventListener('click', () => chooseFamilyHead(c));
+        box.appendChild(item);
+      });
+      return;
+    }
 
     if (impMode === 'contractor') {
       let list = contractorCandidates();
@@ -643,11 +712,19 @@
       return;
     }
     list.slice(0, 60).forEach((sc) => {
+      // 동명이인·생년·가족 대표를 보여 목록에서도 어느 분인지 가른다 (v1.10)
+      const bg = birthGenderOf(sc);
+      const fam = String(sc.familyHead || '').trim();
+      const sheetDup = (state.sheet.customers || []).filter((x) => nameKey(x.name) === nameKey(sc.name)).length;
+      const dupN = Math.max(sheetDup, sameNameCustomers(sc.name).length);
       const item = document.createElement('button');
       item.className = 'imp-item';
       item.innerHTML =
-        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) + '</div>' +
-        '<div class="imp-meta">' + esc([sc.phone, sc.job, sc.address].filter(Boolean).join(' · ') || '—') + '</div></div>' +
+        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) +
+          (bg ? '<span class="imp-badge">' + esc(bg.label) + '</span>' : '') +
+          (dupN > 1 ? '<span class="imp-badge warn">⚠️ 동명이인 ' + dupN + '명</span>' : '') + '</div>' +
+        '<div class="imp-meta">' + esc([sc.phone, sc.job, fam ? '가족대표 ' + fam : '', sc.address]
+          .filter(Boolean).join(' · ') || '—') + '</div></div>' +
         '<span class="imp-go">' + (impMode === 'fill' ? '채우기 ›' : '불러오기 ›') + '</span>';
       item.addEventListener('click', () => chooseSheetCustomer(sc));
       box.appendChild(item);
@@ -709,6 +786,7 @@
     });
     const payload = {
       name: sc.name, phone: sc.phone, address: sc.address,
+      familyHead: sc.familyHead || '',
       memo: sc.memo || '',
       email: '', company: '', dept: '', job: sc.job,
       bank: sc.bank, holder: sc.name, account: sc.account,
@@ -733,6 +811,7 @@
     $('#cBank').value = sc.bank || '';
     $('#cHolder').value = sc.name || '';
     $('#cAccount').value = sc.account || '';
+    $('#cFamilyHead').value = sc.familyHead || '';
     $('#custError').textContent = '';
   }
 
@@ -779,6 +858,7 @@
       rrn: digitsOnly(rrnOf(cust)),
       phone: cust.phone || '',
       address: cust.address || '',
+      familyHead: cust.familyHead || '',
       job: cust.job || cust.dept || '',
       bank: ($('#fBank').value || '').trim() || cust.bank || '',
       account: ($('#fAccount').value || '').trim() || cust.account || '',
@@ -1048,6 +1128,77 @@
     return crypt.dec(cust.rrnEnc, state.master) || '';
   }
 
+  /* ---------------- 동명이인 · 가족 대표 (v1.10) ---------------- */
+  /* 이름 비교는 공백을 지운 기준으로 한다 ('홍 길동' = '홍길동') */
+  function nameKey(name) { return String(name || '').replace(/\s+/g, ''); }
+
+  /* 고객의 주민번호 13자리 — 이 기기 고객은 잠금 해제 상태에서만, 시트 고객은 그대로 */
+  function rrnDigitsOf(c) {
+    if (!c) return '';
+    const plain = digitsOnly(c.rrn || c.rrnText || '');
+    if (plain.length === 13) return plain;
+    return digitsOnly(rrnOf(c));
+  }
+
+  /* 생년(YY년생)과 성별 — 뒷자리 1·3·5·7=남, 2·4·6·8=여 (9·0은 외국인) */
+  function birthGenderOf(c) {
+    const d = rrnDigitsOf(c);
+    if (d.length !== 13) return null;
+    const g = d.charAt(6);
+    const gender = '13579'.indexOf(g) >= 0 ? '남' : ('24680'.indexOf(g) >= 0 ? '여' : '');
+    if (!gender) return null;
+    return { yy: d.slice(0, 2), gender: gender, label: d.slice(0, 2) + '년생 · ' + gender };
+  }
+
+  /* 같은 이름(공백 제거) 고객 수 — 2명 이상이면 동명이인 */
+  function dupNameCount(c) {
+    const k = nameKey(c && c.name);
+    if (!k) return 0;
+    return state.customers.filter((x) => nameKey(x.name) === k).length;
+  }
+  function sameNameCustomers(name) {
+    const k = nameKey(name);
+    if (!k) return [];
+    return state.customers.filter((x) => nameKey(x.name) === k);
+  }
+  function findCustomerByName(name) {
+    const k = nameKey(name);
+    if (!k) return null;
+    return state.customers.find((x) => nameKey(x.name) === k) ||
+      (state.sheet.customers || []).find((x) => nameKey(x.name) === k) || null;
+  }
+
+  /* 중복 등록 확인창에 보여줄 기존 고객 요약 — 생년·성별(또는 마스킹 주민번호) · 연락처 · 가족 대표 */
+  function customerSummaryLine(c) {
+    const bg = birthGenderOf(c);
+    let rrnText = bg ? bg.label : '';
+    if (!rrnText && c.rrn) rrnText = maskRrn(c.rrn);
+    if (!rrnText && isUnlocked() && rrnOf(c)) rrnText = maskRrn(rrnOf(c));
+    return '· ' + [c.name, rrnText, c.phone, c.familyHead ? '가족대표 ' + c.familyHead : '']
+      .filter(Boolean).join(' · ');
+  }
+
+  /* '홍길동 (부)' → '홍길동' — 이름만 필요할 때 쓴다 */
+  function familyHeadName(v) {
+    return String(v || '').replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim();
+  }
+  /* '홍길동 (부)' → '부' — 추천 계약자의 관계로 쓴다 */
+  function familyHeadRelation(v) {
+    const m = String(v || '').match(/\(([^)]*)\)/);
+    return m ? m[1].trim() : '';
+  }
+
+  /* 주소를 '경기 하남시 감이동'처럼 동네까지만 줄인다 */
+  function shortAddress(addr) {
+    const toks = String(addr || '').replace(/,/g, ' ').split(/\s+/).filter(Boolean);
+    if (!toks.length) return '';
+    const noDigit = (t) => !/[0-9]/.test(t);
+    const dongIdx = toks.findIndex((t) => /^[가-힣]+(동|읍|면|리|가)$/.test(t) && noDigit(t));
+    if (dongIdx >= 0) return toks.slice(Math.max(0, dongIdx - 2), dongIdx + 1).filter(noDigit).join(' ');
+    // 동 이름이 없으면 숫자 붙은 번지·호수를 걷어내고 앞 2~3어절
+    return toks.map((t) => t.replace(/[0-9].*$/, '')).filter((t) => t.length >= 2).slice(0, 3).join(' ');
+  }
+
   function matchCustomer(c, q, qd) {
     const ql = String(q || '').toLowerCase();
     const name = String(c.name || '').toLowerCase();
@@ -1057,6 +1208,10 @@
       const phone = digitsOnly(c.phone);
       if (phone && phone.indexOf(qd) >= 0) return true;
     }
+    // 가족 대표 이름으로 찾으면 그 가족이 함께 나온다 (v1.10)
+    const fam = String(c.familyHead || '').toLowerCase();
+    if (fam && fam.indexOf(ql) >= 0) return true;
+    if (fam && nameKey(fam).indexOf(nameKey(ql)) >= 0 && nameKey(ql)) return true;
     const hay = [c.phone, c.company, c.address, c.email].join(' ').toLowerCase();
     return hay.indexOf(ql) >= 0;
   }
@@ -1113,12 +1268,19 @@
       const unlocked = isUnlocked();
       const full = rrnOf(c);
       const revealed = unlocked && c._reveal;
-      const last = mode === 'recent' ? latestClaimOf(c.id) : null;
+      // 검색 결과에서도 최근 청구(보험사·진단명)를 보여 동명이인을 구분한다 (v1.10)
+      const last = latestClaimOf(c.id);
+      const dupN = dupNameCount(c);
+      const bg = birthGenderOf(c);
+      const fam = String(c.familyHead || '').trim();
+      const addr = shortAddress(c.address);
       const card = document.createElement('div');
       card.className = 'customer-card' + (c.id === state.selectedId ? ' selected' : '');
       card.innerHTML =
+        (dupN > 1 ? '<div class="cust-dup">⚠️ 동명이인 ' + dupN + '명 · 생년·연락처로 구분하세요</div>' : '') +
         '<div class="cust-top">' +
           '<span class="cust-name">' + esc(c.name) + '</span>' +
+          (bg ? '<span class="cust-tag" title="주민번호 앞 7자리 기준">' + esc(bg.label) + '</span>' : '') +
           (c.sample ? '<span class="cust-badge">테스트</span>' : '') +
           (c.id === state.selectedId ? '<span class="cust-badge picked">선택됨</span>' : '') +
           '<button class="cust-edit" data-act="edit" title="수정">✏️</button>' +
@@ -1130,8 +1292,11 @@
           '<button class="rrn-btn" data-act="copy" ' + (unlocked ? '' : 'disabled') + '>📋 복사</button>' +
         '</div>' +
         '<div class="cust-meta">' + esc([c.phone, c.company].filter(Boolean).join(' · ') || '—') + '</div>' +
+        (fam || addr ? '<div class="cust-meta cust-meta2">' +
+          (fam ? '<span class="cust-fam">👨‍👩‍👧 가족대표 ' + esc(fam) + '</span>' : '') +
+          (addr ? '<span class="cust-addr">📍 ' + esc(addr) + '</span>' : '') + '</div>' : '') +
         (last ? '<div class="cust-last">최근 청구 ' + esc(fmtDay(last.at)) + ' · ' + esc(last.insurer || '') +
-          (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '') +
+          (last.diagnosis ? ' · ' + esc(last.diagnosis) : (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '')) +
           '<span class="cust-st ' + statusClass(last.status) + '">' + esc(claimStatusOf(last)) + '</span></div>' : '') +
         '<div class="cust-actions">' +
           '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
@@ -1288,7 +1453,8 @@
   const SUGGEST_SOURCE = {
     local: '이 기기에 저장된 직전 계약자',
     memo: '고객 메모',
-    sheet: '구글 시트 청구이력'
+    sheet: '구글 시트 청구이력',
+    family: '가족 대표'
   };
 
   /* 피보험자를 고르면 직전 계약자를 찾아 추천 배너를 띄운다 */
@@ -1323,6 +1489,22 @@
           }
         }
       } catch (e) { /* 시트를 못 읽으면 추천만 건너뛰다 */ }
+    }
+    // 직전 계약자 이력이 없으면 선택한 피보험자의 가족 대표를 계약자 후보로 쓴다 (v1.10)
+    if (!s && cust.familyHead) {
+      const famName = familyHeadName(cust.familyHead);
+      if (famName && famName !== cust.name) {
+        const hit = findCustomerByName(famName);
+        s = {
+          name: famName, relation: familyHeadRelation(cust.familyHead),
+          phone: hit ? (hit.phone || '') : '',
+          bank: hit ? (hit.bank || '') : '',
+          account: hit ? (hit.account || '') : '',
+          holder: hit ? (hit.name || famName) : famName,
+          rrn: hit ? digitsOnly(rrnOf(hit) || hit.rrn || '') : '',
+          source: 'family'
+        };
+      }
     }
     state.suggest = s;
     renderContractorSuggest();
@@ -2052,6 +2234,7 @@
     $('#cEmail').value = c ? c.email || '' : '';
     $('#cCompany').value = c ? c.company || '' : '';
     $('#cJob').value = c ? [c.dept, c.job].filter(Boolean).join(' / ') : '';
+    $('#cFamilyHead').value = c ? c.familyHead || '' : '';
     $('#cBank').value = c ? c.bank || '' : '';
     $('#cHolder').value = c ? c.holder || '' : '';
     $('#cAccount').value = c ? c.account || '' : '';
@@ -2068,11 +2251,29 @@
     if (!editing && rrn.length !== 13) { $('#custError').textContent = '주민번호 13자리를 입력하세요.'; return; }
     if (editing && rrn && rrn.length !== 13) { $('#custError').textContent = '주민번호는 13자리여야 합니다.'; return; }
 
+    // 신규 등록인데 같은 이름의 고객이 있으면 먼저 확인받는다 (v1.10)
+    if (!editing) {
+      const dups = sameNameCustomers(name);
+      if (dups.length) {
+        const lines = dups.slice(0, 5).map(customerSummaryLine).join('\n');
+        const ok = await askConfirm(
+          '같은 이름의 고객이 이미 있습니다. 동명이인(별도 고객)으로 새로 등록할까요?\n\n' + lines +
+          (dups.length > 5 ? '\n· 외 ' + (dups.length - 5) + '명' : ''),
+          { title: '동명이인 확인', okText: '새로 등록', cancelText: '취소' }
+        );
+        if (!ok) {
+          $('#custError').textContent = '등록을 취소했습니다. 기존 고객을 고치려면 카드의 ✏를 누르세요.';
+          return;
+        }
+      }
+    }
+
     const jobParts = $('#cJob').value.split('/').map((s) => s.trim());
     const payload = {
       id: editing ? editing.id : store.nextId(),
       name: name,
       phone: $('#cPhone').value.trim(),
+      familyHead: ($('#cFamilyHead') ? $('#cFamilyHead').value.trim() : ''),
       address: $('#cAddress').value.trim(),
       email: $('#cEmail').value.trim(),
       company: $('#cCompany').value.trim(),
@@ -3569,6 +3770,7 @@
     $('#custSave').addEventListener('click', saveCustomer);
     $('#custCancel').addEventListener('click', () => $('#customerModal').classList.add('hidden'));
     $('#custDelete').addEventListener('click', deleteCustomer);
+    if ($('#btnPickFamily')) $('#btnPickFamily').addEventListener('click', () => openImportModal('family'));
 
     $('#btnSettings').addEventListener('click', openSettings);
     $('#setCancel').addEventListener('click', () => $('#settingsModal').classList.add('hidden'));
