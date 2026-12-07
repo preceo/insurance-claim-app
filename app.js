@@ -81,7 +81,7 @@
     lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
     sheet: {               // 구글 시트에서 불러온 데이터
       customers: [], history: [], view: 'customers',
-      loadedAt: '', online: null, historyAt: 0,
+      loadedAt: '', online: null, historyAt: 0, version: '',
       loading: false,      // 자동 불러오기 진행 중 (v1.10.2)
       autoTried: false     // 이번 실행에서 자동 불러오기를 한 번 시도했는지
     }
@@ -268,6 +268,35 @@
     if (String(o.memo || '').trim() && String(o.memo).indexOf(MASK_TEXT) < 0) return true;
     if (String(o.job || '').trim() && String(o.job).indexOf(MASK_TEXT) < 0) return true;
     return false;
+  }
+
+  /* 시트 스크립트 버전 — v1.8.0 미만은 암호화 열을 모르므로 시트 저장을 막는다 */
+  function versionAtLeast(v, min) {
+    const a = String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
+    const b = String(min || '').split('.').map((x) => parseInt(x, 10) || 0);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const x = a[i] || 0;
+      const y = b[i] || 0;
+      if (x !== y) return x > y;
+    }
+    return true;
+  }
+  function sheetVersionTooOld() {
+    const v = String(state.sheet.version || '').trim();
+    if (!v) return false;                 // 버전을 못 읽으면 막지 않는다 (연결 오류는 따로 안내)
+    return !versionAtLeast(v, '1.8.0');
+  }
+  async function ensureSheetVersion() {
+    if (!state.sheet.version) {
+      try {
+        const res = await api.ping();
+        if (res && res.ok && res.version) state.sheet.version = String(res.version);
+      } catch (e) { /* 확인 실패는 무시 */ }
+    }
+    return !sheetVersionTooOld();
+  }
+  function sheetOldScriptMsg() {
+    return '시트 스크립트가 v' + (state.sheet.version || '?') + '입니다 — v1.8.0 코드로 다시 배포해야 개인정보를 암호화해 저장할 수 있습니다. (☁️ 설정 안내) 이 기기에는 저장했습니다.';
   }
 
   /* ---------------- 저장소 ---------------- */
@@ -596,8 +625,11 @@
       const okApp = res.app === 'claimmate-sheet';
       store.saveSettings();
       state.sheet.online = true;
-      if (note) note.textContent = (okApp ? '✅ 연결됨' : '⚠️ 연결은 됐지만 예전 스크립트입니다') +
-        ' · 시트: ' + (res.sheet || '?') + ' · v' + (res.version || '?');
+      state.sheet.version = String(res.version || '');
+      const oldVersion = sheetVersionTooOld();
+      if (note) note.textContent = (okApp && !oldVersion ? '✅ 연결됨' : '⚠️ 연결은 됐지만 예전 스크립트입니다') +
+        ' · 시트: ' + (res.sheet || '?') + ' · v' + (res.version || '?') +
+        (oldVersion ? ' — v1.8.0 코드로 다시 배포해야 암호화 저장이 됩니다' : '');
       updateSheetStatus();
       if (!silent) toast(okApp ? '구글 시트에 연결했습니다.' : '연결은 됐지만 새 스크립트가 아닙니다. 새 코드로 다시 배포하세요.', 3600);
       return true;
@@ -643,6 +675,11 @@
     if (!isUnlocked()) {
       toast('일괄 암호화는 잠금 해제가 필요합니다.', 2600);
       ensureUnlocked(() => migrateSheetEncrypt());
+      return;
+    }
+    if (!(await ensureSheetVersion())) {
+      if (note) note.textContent = '⚠️ ' + sheetOldScriptMsg();
+      toast('시트 스크립트를 v1.8.0으로 다시 배포해야 합니다.', 4200);
       return;
     }
     if (note) note.textContent = '시트를 읽는 중…';
@@ -755,7 +792,7 @@
     state.settings.sheetUrl = '';
     store.saveSettings();
     state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null, historyAt: 0,
-      loading: false, autoTried: false };
+      version: '', loading: false, autoTried: false };
     $('#shUrl').value = '';
     $('#shTestNote').textContent = '';
     updateSheetStatus();
@@ -1194,6 +1231,11 @@
       toast('시트 저장은 잠금을 풀고 다시 시도하세요.', 3200);
       return null;
     }
+    if (!(await ensureSheetVersion())) {
+      if (note) note.textContent = '⚠️ ' + sheetOldScriptMsg();
+      toast('시트 스크립트를 v1.8.0으로 다시 배포해야 저장할 수 있습니다.', 4200);
+      return null;
+    }
     const tpl = tplArg || state.template || {};
     // 계약자를 분리 입력했으면 청구이력 메모에 [계약자: 이름] 을 함께 남긴다 (열 구조는 그대로)
     const cTag = state.opts.contractorSame === false ? contractorMemoTag(contractorData()) : '';
@@ -1288,6 +1330,7 @@
     try {
       const res = await api.ping();
       state.sheet.online = !!(res && res.ok);
+      if (res && res.ok && res.version) state.sheet.version = String(res.version);
     } catch (e) { state.sheet.online = false; }
     updateSheetStatus();
   }
@@ -2826,6 +2869,10 @@
       return;
     }
 
+    if (!(await ensureSheetVersion())) {
+      toast(sheetOldScriptMsg(), 6000);
+      return;
+    }
     const doneMsg = (editing ? '수정' : '등록') + '하고 구글 시트에도 반영했습니다.';
     toast('☁️ 구글 시트에 저장하는 중…', 8000);
     try {
