@@ -220,15 +220,18 @@
     if (d.length <= 4) return '****';
     return '****' + d.slice(-4);
   }
-  /* 같은 고객 행을 찾기 위한 복원 불가 해시 — 마스터 비밀번호를 모르면 만들 수 없다 */
-  function sheetKeyHash(rrn, phone) {
-    if (!state.master) return '';
+  /* 같은 고객 행을 찾기 위한 복원 불가 해시 — 마스터 비밀번호를 모르면 만들 수 없다.
+     pass 를 주면 그 비밀번호로 만든다 (비밀번호를 바꿀 때 예전 키로 다시 만드는 데 쓴다). */
+  function sheetKeyHash(rrn, phone, pass) {
+    const key = pass || state.master;
+    if (!key) return '';
     const src = digitsOnly(rrn) + '|' + digitsOnly(phone);
     if (src === '|') return '';
-    try { return CryptoJS.HmacSHA256(src, String(state.master)).toString().slice(0, 32); } catch (e) { return ''; }
+    try { return CryptoJS.HmacSHA256(src, String(key)).toString().slice(0, 32); } catch (e) { return ''; }
   }
-  function encSheetData(plain) {
-    if (!state.master || !plain) return '';
+  function encSheetData(plain, pass) {
+    const key = pass || state.master;
+    if (!key || !plain) return '';
     const out = {};
     let any = false;
     SHEET_ENC_FIELDS.forEach((k) => {
@@ -236,11 +239,12 @@
       if (v) { out[k] = v; any = true; }
     });
     if (!any) return '';
-    try { return crypt.enc(JSON.stringify(out), state.master); } catch (e) { return ''; }
+    try { return crypt.enc(JSON.stringify(out), key); } catch (e) { return ''; }
   }
-  function decSheetData(cipher) {
-    if (!cipher || !state.master) return null;
-    const raw = crypt.dec(cipher, state.master);
+  function decSheetData(cipher, pass) {
+    const key = pass || state.master;
+    if (!cipher || !key) return null;
+    const raw = crypt.dec(cipher, key);
     if (!raw) return null;
     try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; }
   }
@@ -4653,9 +4657,87 @@
         state.settings.canary = crypt.enc(CANARY_TEXT, newPass);
         store.saveSettings();
         toast('마스터 비밀번호를 변경하고 주민번호를 다시 암호화했습니다.');
+        // 시트에 쌓인 암호문도 새 비밀번호로 다시 만들어야 계속 열린다 (v1.12.0)
+        if (sheetConnected()) reencryptSheetWithNewMaster(oldPass, newPass);
       }
     }
     $('#settingsModal').classList.add('hidden');
+  }
+
+  /* 마스터 비밀번호를 바꾸면 시트의 암호문도 새 키로 다시 만든다.
+     (예전 키로 만든 암호문은 새 비밀번호로 열리지 않으므로, 지금 옛 비밀번호를 아는 이 순간에 바꾼다)
+     실패하면 시트의 기존 암호문은 옛 비밀번호로만 열린다는 것을 알린다. */
+  async function reencryptSheetWithNewMaster(oldPass, newPass) {
+    if (!sheetConnected() || !oldPass || !newPass) return;
+    const note = $('#shMigrateNote');
+    if (note) note.textContent = '시트 암호문을 새 비밀번호로 다시 만드는 중…';
+    let cres;
+    let hres;
+    try {
+      cres = await api.customers();
+      if (!cres || !cres.ok) throw new Error((cres && cres.error) || '고객 목록을 읽지 못했습니다.');
+      hres = await api.history(5000);
+      if (!hres || !hres.ok) throw new Error((hres && hres.error) || '청구이력을 읽지 못했습니다.');
+    } catch (e) {
+      if (note) note.textContent = '⚠️ 시트 암호문을 새 비밀번호로 바꾸지 못했습니다 — 시트의 예전 암호문은 옛 비밀번호로만 열립니다: ' + (e.message || e);
+      toast('시트 암호문은 옛 비밀번호로 남아 있습니다.', 5000);
+      return;
+    }
+    const custRows = [];
+    (cres.customers || []).forEach((c) => {
+      const plain = decSheetData(c.enc, oldPass);
+      if (!plain) return;
+      const m = maskedSheetFields(plain);
+      custRows.push({
+        row: c.row,
+        values: {
+          '주민등록번호': m.rrn, '전화번호': m.phone, '주소': m.address, '직업': m.job,
+          '은행명': m.bank, '계좌번호': m.account, '메모': m.memo
+        },
+        enc: encSheetData(plain, newPass),
+        hash: sheetKeyHash(plain.rrn, plain.phone, newPass)
+      });
+    });
+    const histRows = [];
+    (hres.history || []).forEach((h) => {
+      const plain = decSheetData(h.enc, oldPass);
+      if (!plain) return;
+      histRows.push({
+        row: h.row,
+        values: {
+          '주민등록번호': maskRrnText(plain.rrn),
+          '병원명': String(plain.hospital || '').trim() ? MASK_TEXT : '',
+          '진단명': String(plain.diagnosis || '').trim() ? MASK_TEXT : '',
+          '메모': String(plain.memo || '').trim() ? MASK_TEXT : ''
+        },
+        enc: encSheetData(plain, newPass)
+      });
+    });
+    const step = 200;
+    let done = 0;
+    try {
+      for (let i = 0; i < custRows.length; i += step) {
+        if (note) note.textContent = '시트 암호문 다시 만드는 중… ' + Math.min(i + step, custRows.length) + ' / ' + custRows.length;
+        const res = await api.encryptAll({ customers: custRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        done += (res.counts && res.counts.customers) || 0;
+      }
+      for (let i = 0; i < histRows.length; i += step) {
+        const res = await api.encryptAll({ history: histRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        done += (res.counts && res.counts.history) || 0;
+      }
+    } catch (e) {
+      if (note) note.textContent = '⚠️ 일부만 새 비밀번호로 바뀌었습니다 (' + done + '행) — 나머지는 옛 비밀번호로 열립니다: ' + (e.message || e);
+      toast('시트 암호문 일부를 새 비밀번호로 바꾸지 못했습니다.', 5000);
+      state.sheet.loadedAt = '';
+      state.sheet.historyAt = 0;
+      return;
+    }
+    state.sheet.loadedAt = '';
+    state.sheet.historyAt = 0;
+    if (note) note.textContent = '✅ 시트 암호문 ' + done + '행을 새 비밀번호로 다시 만들었습니다.';
+    if (done) toast('시트 암호문 ' + done + '행을 새 비밀번호로 다시 만들었습니다.', 4000);
   }
 
   function exportCustomers() {
