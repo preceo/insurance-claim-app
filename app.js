@@ -17,6 +17,8 @@
    - v1.10.4: 사진 보정을 모바일팩스 1비트 출력에 맞춰 종이 순백 클리핑·먼지 제거, 자동 테두리를 종이 안쪽으로 · 기본 모드 '선명한 문서'
    - v1.11.0: 5단계 필요 서류 체크리스트 — 청구 유형·진료비 금액대·보험사별 기준으로 필수/확인 서류를 자동 표시,
               항목 터치로 미첨부→준비됨→해당없음, 첨부 파일명으로 자동 체크, 빠진 필수 서류 한 줄 경고(차단 없음)
+   - v1.12.0: 구글 시트 개인정보 전면 암호화 — 주민번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명을
+              마스킹 표시값 + AES-256 암호문(암호화데이터 열)으로만 저장, 예전 평문 행 일괄 암호화 버튼
    ============================================================ */
 (function () {
   'use strict';
@@ -28,7 +30,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.11.0';
+  const APP_VERSION = '1.12.0';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -174,6 +176,98 @@
   function verifyMaster(pass) {
     if (!state.settings.canary) return false;
     return crypt.dec(state.settings.canary, pass) === CANARY_TEXT;
+  }
+
+  /* ---------------- 시트 개인정보 마스킹 · 암호화 (v1.12.0) --------------
+     시트에는 개인정보 원문을 남기지 않는다.
+       · 표시 열   주민 800101-1****** · 전화 010-****-5523 · 주소 '경기 하남시 ***' · 계좌 ****1234
+                   직업·메모·병원명·진단명은 '🔒 암호화됨'
+       · 암호화데이터 열  { rrn, phone, address, job, bank, account, memo, hospital, diagnosis }
+                          를 AES-256(마스터 비밀번호)으로 암호화한 문자열
+       · 식별해시 열      같은 고객 행을 다시 찾기 위한 HMAC-SHA256(주민+전화, 마스터) 앞 32자
+                          (되돌릴 수 없어 원문을 알아낼 수 없음)
+     복호화 키는 이 기기의 마스터 비밀번호뿐이라, 시트나 웹앱 URL이 새도 원문은 읽히지 않는다. */
+  const MASK_TEXT = '🔒 암호화됨';
+  const SHEET_ENC_FIELDS = ['rrn', 'phone', 'address', 'job', 'bank', 'account', 'memo', 'hospital', 'diagnosis'];
+
+  function maskRrnText(v) {
+    const d = digitsOnly(v);
+    if (!d) return '';
+    if (d.length < 7) return '••••••-•••••••';
+    return d.slice(0, 6) + '-' + d[6] + '******';
+  }
+  function maskPhoneText(v) {
+    const d = digitsOnly(v);
+    if (!d) return '';
+    if (d.length === 11) return d.slice(0, 3) + '-****-' + d.slice(7);
+    if (d.length === 10) return d.slice(0, 3) + '-***-' + d.slice(6);
+    if (d.length === 8) return d.slice(0, 4) + '-****';      // 지역번호 없는 8자리
+    return String(v || '').trim();
+  }
+  /* 주소는 시/도 + 시·군·구까지만 남기고 나머지는 *** (예: '경기도 성남시 분당구 ***') */
+  function maskAddressText(v) {
+    const a = String(v || '').replace(/\s+/g, ' ').trim();
+    if (!a) return '';
+    const parts = a.split(' ');
+    const keep = [parts[0]];
+    if (parts[1] && /(시|군|구|도)$/.test(parts[1])) keep.push(parts[1]);
+    if (parts[2] && /(구|군|읍|면)$/.test(parts[2])) keep.push(parts[2]);
+    return keep.join(' ') + ' ***';
+  }
+  function maskAccountText(v) {
+    const d = digitsOnly(v);
+    if (!d) return '';
+    if (d.length <= 4) return '****';
+    return '****' + d.slice(-4);
+  }
+  /* 같은 고객 행을 찾기 위한 복원 불가 해시 — 마스터 비밀번호를 모르면 만들 수 없다 */
+  function sheetKeyHash(rrn, phone) {
+    if (!state.master) return '';
+    const src = digitsOnly(rrn) + '|' + digitsOnly(phone);
+    if (src === '|') return '';
+    try { return CryptoJS.HmacSHA256(src, String(state.master)).toString().slice(0, 32); } catch (e) { return ''; }
+  }
+  function encSheetData(plain) {
+    if (!state.master || !plain) return '';
+    const out = {};
+    let any = false;
+    SHEET_ENC_FIELDS.forEach((k) => {
+      const v = String(plain[k] == null ? '' : plain[k]).trim();
+      if (v) { out[k] = v; any = true; }
+    });
+    if (!any) return '';
+    try { return crypt.enc(JSON.stringify(out), state.master); } catch (e) { return ''; }
+  }
+  function decSheetData(cipher) {
+    if (!cipher || !state.master) return null;
+    const raw = crypt.dec(cipher, state.master);
+    if (!raw) return null;
+    try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; }
+  }
+  /* 시트에 쓸 표시값 — 원문은 encPayload 로만 나간다 */
+  function maskedSheetFields(p) {
+    const o = p || {};
+    return {
+      rrn: maskRrnText(o.rrn),
+      phone: maskPhoneText(o.phone),
+      address: maskAddressText(o.address),
+      job: String(o.job || '').trim() ? MASK_TEXT : '',
+      bank: String(o.bank || '').trim(),
+      account: maskAccountText(o.account),
+      memo: String(o.memo || '').trim() ? MASK_TEXT : ''
+    };
+  }
+  /* 시트 표시값이 아직 평문인지 — 예전에 저장된 행을 가려내 일괄 암호화 대상으로 잡는다 */
+  function sheetRowIsPlain(c) {
+    const o = c || {};
+    if (String(o.enc || '').trim()) return false;
+    if (digitsOnly(o.rrnText || o.rrn).length === 13) return true;
+    if (digitsOnly(o.phone).length >= 10 && String(o.phone).indexOf('*') < 0) return true;
+    if (digitsOnly(o.account).length >= 6 && String(o.account).indexOf('*') < 0) return true;
+    if (String(o.address || '').trim() && String(o.address).indexOf('***') < 0) return true;
+    if (String(o.memo || '').trim() && String(o.memo).indexOf(MASK_TEXT) < 0) return true;
+    if (String(o.job || '').trim() && String(o.job).indexOf(MASK_TEXT) < 0) return true;
+    return false;
   }
 
   /* ---------------- 저장소 ---------------- */
@@ -330,15 +424,24 @@
     async ping() { return this.jsonp({ action: 'ping' }); },
     async customers() { return this.jsonp({ action: 'customers' }); },
     async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); },
-    // POST가 막히는 환경을 위한 GET 저장 경로
+    // POST가 막히는 환경을 위한 GET 저장 경로 (v1.12.0 — 값은 마스킹 + 암호문, 원문 없음)
     async saveClaimGet(b) {
       return this.jsonp({
         action: 'saveClaim', name: b.name, rrn: b.rrn, phone: b.phone,
         address: b.address, job: b.job, bank: b.bank, account: b.account,
-        familyHead: b.familyHead || '',
+        familyHead: b.familyHead || '', row: b.row || 0,
         memo: b.memo, insurers: (b.insurers || []).join(','), treatType: b.treatType,
         accidentDate: b.accidentDate, hospital: b.hospital, diagnosis: b.diagnosis,
-        status: b.status, statusMemo: b.statusMemo
+        status: b.status, statusMemo: b.statusMemo,
+        encPayload: b.encPayload || '', keyHash: b.keyHash || ''
+      });
+    },
+    // 기존 평문 행 일괄 암호화 (v1.12.0) — 앱이 만든 마스킹 값·암호문·해시를 시트에 덮어쓴다
+    async encryptAll(b) {
+      return this.post({
+        action: 'encryptAll',
+        customers: (b && b.customers) || [],
+        history: (b && b.history) || []
       });
     },
     // 진행상태·진행메모를 시트 청구이력 행에 반영 (v1.9.0 · GET 한 가지 경로로 통일)
@@ -354,9 +457,13 @@
   function sheetConnected() { return !!(state.settings.sheetUrl || '').trim(); }
   function sheetUrlOk(u) { return /^https:\/\/script\.google\.com\//.test(String(u || '')); }
 
+  /* 시트 행 → 앱 고객. 암호화데이터가 있으면 잠금 해제 상태에서만 원문을 복원한다.
+     잠금 상태면 마스킹 값만 보이고 locked=true 로 표시된다. */
   function normSheetCustomer(raw) {
     const c = raw || {};
-    return {
+    const enc = String(c.enc || '').trim();
+    const out = {
+      id: enc ? ('s:' + (c.row || '') + ':' + (c.name || '')) : undefined,
       name: String(c.name || '').trim(),
       rrn: digitsOnly(c.rrn || c.rrnText || ''),
       phone: String(c.phone || '').trim(),
@@ -366,8 +473,53 @@
       bank: String(c.bank || '').trim(),
       account: String(c.account || '').trim(),
       memo: String(c.memo || '').trim(),
+      enc: enc,
+      hash: String(c.hash || '').trim(),
+      row: Number(c.row) || 0,
+      locked: !!enc,
+      plain: sheetRowIsPlain(c),
       updatedAt: String(c.updatedAt || '')
     };
+    hydrateSheetCustomer(out);
+    return out;
+  }
+
+  /* 암호문을 풀어 원문 칸을 채운다 (마스터 비밀번호가 메모리에 있을 때만) */
+  function hydrateSheetCustomer(sc) {
+    if (!sc || !sc.enc || !state.master) return sc;
+    if (sc._plain) return sc;
+    const p = decSheetData(sc.enc);
+    if (!p) return sc;
+    sc._plain = p;
+    if (p.rrn) sc.rrn = digitsOnly(p.rrn);
+    ['phone', 'address', 'job', 'bank', 'account', 'memo'].forEach((k) => {
+      if (p[k] !== undefined && p[k] !== null) sc[k] = String(p[k]);
+    });
+    sc.locked = false;
+    return sc;
+  }
+
+  /* 시트 청구이력 1행 → 앱 표시용 (병원명·진단명·메모 복원) */
+  function normSheetHistory(raw) {
+    const h = Object.assign({}, raw || {});
+    h.enc = String(h.enc || '').trim();
+    h.row = Number(h.row) || 0;
+    if (h.enc && state.master) {
+      const p = decSheetData(h.enc);
+      if (p) {
+        ['hospital', 'diagnosis', 'memo'].forEach((k) => {
+          if (p[k] !== undefined && p[k] !== null && p[k] !== '') h[k] = String(p[k]);
+        });
+      }
+    }
+    return h;
+  }
+
+  /* 잠금을 풀면 이미 받아 둔 시트 목록도 그 자리에서 복호화한다 */
+  function hydrateSheetCache() {
+    if (!state.master) return;
+    (state.sheet.customers || []).forEach(hydrateSheetCustomer);
+    state.sheet.history = (state.sheet.history || []).map(normSheetHistory);
   }
 
   async function fetchSheetCustomers() {
@@ -472,6 +624,128 @@
     catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
   }
 
+  /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0) --------------
+     시트에 예전에 평문으로 쌓인 행을 모두 읽어 마스킹 표시값 + AES-256 암호문으로 바꿔 덮어쓴다.
+     복호화 키(마스터 비밀번호)가 메모리에 있어야만 할 수 있다. */
+  function historyRowIsPlain(h) {
+    const o = h || {};
+    if (String(o.enc || '').trim()) return false;
+    if (digitsOnly(o.rrn).length === 13) return true;
+    if (String(o.hospital || '').trim() && String(o.hospital).indexOf(MASK_TEXT) < 0) return true;
+    if (String(o.diagnosis || '').trim() && String(o.diagnosis).indexOf(MASK_TEXT) < 0) return true;
+    if (String(o.memo || '').trim() && String(o.memo).indexOf(MASK_TEXT) < 0) return true;
+    return false;
+  }
+
+  async function migrateSheetEncrypt() {
+    const note = $('#shMigrateNote');
+    if (!sheetConnected()) { toast('☁️ 시트를 먼저 연결하세요.'); return; }
+    if (!isUnlocked()) {
+      toast('일괄 암호화는 잠금 해제가 필요합니다.', 2600);
+      ensureUnlocked(() => migrateSheetEncrypt());
+      return;
+    }
+    if (note) note.textContent = '시트를 읽는 중…';
+    let cres;
+    let hres;
+    try {
+      cres = await api.customers();
+      if (!cres || !cres.ok) throw new Error((cres && cres.error) || '고객 목록을 읽지 못했습니다.');
+      hres = await api.history(5000);
+      if (!hres || !hres.ok) throw new Error((hres && hres.error) || '청구이력을 읽지 못했습니다.');
+    } catch (e) {
+      if (note) note.textContent = '⚠️ ' + (e.message || e);
+      toast('시트를 읽지 못했습니다: ' + (e.message || e), 3600);
+      return;
+    }
+
+    const custRows = [];
+    (cres.customers || []).forEach((c) => {
+      if (!sheetRowIsPlain(c)) return;
+      const plain = {
+        rrn: digitsOnly(c.rrnText || c.rrn), phone: c.phone, address: c.address,
+        job: c.job, bank: c.bank, account: c.account, memo: c.memo
+      };
+      const m = maskedSheetFields(plain);
+      custRows.push({
+        row: c.row,
+        values: {
+          '주민등록번호': m.rrn, '전화번호': m.phone, '주소': m.address, '직업': m.job,
+          '은행명': m.bank, '계좌번호': m.account, '메모': m.memo
+        },
+        enc: encSheetData(plain),
+        hash: sheetKeyHash(plain.rrn, plain.phone)
+      });
+    });
+    const histRows = [];
+    (hres.history || []).forEach((h) => {
+      if (!historyRowIsPlain(h)) return;
+      const plain = { rrn: digitsOnly(h.rrn), hospital: h.hospital, diagnosis: h.diagnosis, memo: h.memo };
+      histRows.push({
+        row: h.row,
+        values: {
+          '주민등록번호': maskRrnText(plain.rrn),
+          '병원명': String(plain.hospital || '').trim() ? MASK_TEXT : '',
+          '진단명': String(plain.diagnosis || '').trim() ? MASK_TEXT : '',
+          '메모': String(plain.memo || '').trim() ? MASK_TEXT : ''
+        },
+        enc: encSheetData(plain)
+      });
+    });
+
+    const total = custRows.length + histRows.length;
+    if (!total) {
+      if (note) note.textContent = '✅ 시트에 평문으로 남은 개인정보가 없습니다 — 이미 모두 암호화되어 있습니다.';
+      toast('암호화할 평문 행이 없습니다.', 2600);
+      return;
+    }
+    if (note) note.textContent = '평문 고객 ' + custRows.length + '명 · 청구이력 ' + histRows.length + '건을 찾았습니다.';
+    const ok = await askConfirm(
+      '시트에 평문으로 저장된 행을 찾았습니다.\n\n' +
+      '· 고객정보 ' + custRows.length + '명\n· 청구이력 ' + histRows.length + '건\n\n' +
+      '주민번호·전화번호·주소·계좌번호·메모·병원명·진단명을 마스킹 + AES-256 암호문으로 바꿔 덮어씁니다.\n' +
+      '되돌릴 수 없으니 필요하면 시트 사본을 먼저 만들어 두세요.',
+      { title: '기존 시트 평문 일괄 암호화', okText: '암호화', danger: true });
+    if (!ok) {
+      if (note) note.textContent = '취소했습니다. 시트는 그대로입니다.';
+      return;
+    }
+
+    let doneC = 0;
+    let doneH = 0;
+    const step = 200;
+    try {
+      for (let i = 0; i < custRows.length; i += step) {
+        if (note) note.textContent = '고객정보 암호화 중… ' + Math.min(i + step, custRows.length) + ' / ' + custRows.length;
+        const res = await api.encryptAll({ customers: custRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        doneC += (res.counts && res.counts.customers) || 0;
+      }
+      for (let i = 0; i < histRows.length; i += step) {
+        if (note) note.textContent = '청구이력 암호화 중… ' + Math.min(i + step, histRows.length) + ' / ' + histRows.length;
+        const res = await api.encryptAll({ history: histRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        doneH += (res.counts && res.counts.history) || 0;
+      }
+    } catch (e) {
+      if (note) note.textContent = '⚠️ ' + (e.message || e) + ' — 고객 ' + doneC + '명 · 이력 ' + doneH + '건까지 처리했습니다.';
+      toast('일부만 암호화했습니다: ' + (e.message || e), 4000);
+      await refreshAfterMigrate();
+      return;
+    }
+    if (note) note.textContent = '✅ 고객정보 ' + doneC + '명 · 청구이력 ' + doneH + '건을 암호화했습니다. 이제 시트에는 마스킹 값과 암호문만 남습니다.';
+    toast('시트 암호화 완료 — 고객 ' + doneC + '명 · 이력 ' + doneH + '건', 3600);
+    await refreshAfterMigrate();
+  }
+
+  async function refreshAfterMigrate() {
+    state.sheet.loadedAt = '';
+    state.sheet.historyAt = 0;
+    try { await fetchSheetCustomers(); } catch (e) { /* 무시 */ }
+    renderSheetPanel();
+    renderImportList();
+  }
+
   async function disconnectSheet() {
     if (!sheetConnected()) { toast('이미 연결되어 있지 않습니다.'); return; }
     const ok = await askConfirm('구글 시트 연결을 해제할까요?\n시트에 저장된 데이터는 그대로 남습니다.', {
@@ -503,7 +777,8 @@
       if (kind === 'history') {
         const res = await api.history(30);
         if (!res || !res.ok) throw new Error((res && res.error) || '응답 오류');
-        state.sheet.history = res.history || [];
+        state.sheet.history = (res.history || []).map(normSheetHistory);
+        state.sheet.historyAt = Date.now();
         state.sheet.view = 'history';
       } else {
         await fetchSheetCustomers();
@@ -513,6 +788,18 @@
     } catch (e) {
       box.innerHTML = '<div class="empty-state">불러오지 못했습니다.<br>' + esc(e.message || '') + '</div>';
     }
+  }
+
+  /* 시트 행이 암호문인데 아직 못 풀었을 때의 배지 */
+  function sheetLockBadge(sc) {
+    if (!sc || !sc.locked) return '';
+    return '<span class="imp-badge warn">' + (isUnlocked() ? '암호 해제 실패' : '잠금 해제 필요') + '</span>';
+  }
+
+  /* 시트 표시값 — '🔒 암호화됨' 자리만 걸러 낸다 */
+  function sheetShown(v) {
+    const s = String(v == null ? '' : v).trim();
+    return (s === MASK_TEXT || s.indexOf(MASK_TEXT) >= 0) ? '' : s;
   }
 
   function renderSheetPanel() {
@@ -535,11 +822,12 @@
         item.innerHTML =
           '<div class="hist-top"><strong>' + esc(h.date || '—') + '</strong>' +
             '<span class="hist-ins">' + esc(h.insurer || '보험사 미상') + '</span>' +
+            (h.enc ? '<span class="hist-badge enc" title="개인정보가 암호화되어 저장됩니다">🔒</span>' : '') +
             (h.status ? '<span class="cust-st ' + statusClass(h.status) + '">' + esc(normStatus(h.status)) + '</span>' : '') +
             (h.treatType ? '<span class="hist-badge">' + esc(h.treatType) + '</span>' : '') + '</div>' +
-          '<div class="hist-diag">' + esc(h.name || '고객 미상') + (h.diagnosis ? ' · ' + esc(h.diagnosis) : '') + '</div>' +
+          '<div class="hist-diag">' + esc(h.name || '고객 미상') + (sheetShown(h.diagnosis) ? ' · ' + esc(sheetShown(h.diagnosis)) : '') + '</div>' +
           '<div class="hist-meta">사고일 ' + esc(h.accidentDate || '—') +
-            (h.hospital ? ' · ' + esc(h.hospital) : '') +
+            (sheetShown(h.hospital) ? ' · ' + esc(sheetShown(h.hospital)) : '') +
             (h.savedAt ? ' · ' + esc(h.savedAt) : '') +
             (h.statusMemo ? '<br>💬 ' + esc(h.statusMemo) : '') + '</div>';
         box.appendChild(item);
@@ -556,7 +844,9 @@
       const item = document.createElement('button');
       item.className = 'imp-item';
       item.innerHTML =
-        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) + '</div>' +
+        '<div class="imp-body"><div class="imp-name">' + esc(sc.name) +
+          (sc.enc ? '<span class="imp-badge">🔒 암호화</span>' : '') +
+          sheetLockBadge(sc) + '</div>' +
         '<div class="imp-meta">' + esc([sc.phone, sc.bank, sc.address].filter(Boolean).join(' · ') || '—') + '</div></div>' +
         '<span class="imp-go">불러오기 ›</span>';
       item.addEventListener('click', () => { closeSheetModal(); chooseSheetCustomer(sc); });
@@ -739,6 +1029,7 @@
       return;
     }
     list.slice(0, 60).forEach((sc) => {
+      hydrateSheetCustomer(sc);
       // 동명이인·생년·가족 대표를 보여 목록에서도 어느 분인지 가른다 (v1.10)
       const bg = birthGenderOf(sc);
       const fam = String(sc.familyHead || '').trim();
@@ -748,6 +1039,8 @@
       item.className = 'imp-item';
       item.innerHTML =
         '<div class="imp-body"><div class="imp-name">' + esc(sc.name) +
+          (sc.enc ? '<span class="imp-badge">🔒 암호화</span>' : '') +
+          sheetLockBadge(sc) +
           (bg ? '<span class="imp-badge">' + esc(bg.label) + '</span>' : '') +
           (dupN > 1 ? '<span class="imp-badge warn">⚠️ 동명이인 ' + dupN + '명</span>' : '') + '</div>' +
         '<div class="imp-meta">' + esc([sc.phone, sc.job, fam ? '가족대표 ' + fam : '', sc.address]
@@ -778,6 +1071,7 @@
   }
 
   function chooseSheetCustomer(sc) {
+    hydrateSheetCustomer(sc);        // 잠금 해제 상태면 그 자리에서 암호문을 푼다 (v1.12.0)
     if (impMode === 'contractor') {
       chooseContractor({ name: sc.name, rrn: sc.rrn, phone: sc.phone, bank: sc.bank, account: sc.account, holder: sc.name });
       return;
@@ -795,6 +1089,7 @@
      ☁️ 시트 고객 목록(선택)과 2단계 검색 결과 카드가 같이 쓴다 (v1.10.2). */
   function applySheetCustomer(sc, fromCard) {
     ensureUnlocked(() => {
+      hydrateSheetCustomer(sc);
       const local = upsertLocalFromSheet(sc);
       state.selectedId = local.id;
       store.saveCustomers();
@@ -812,6 +1107,7 @@
   /* 시트에만 있는 고객의 ✏️ — 시트 내용 그대로 수정 창을 연다. 저장하면 시트에도 반영된다. */
   function openSheetCustomerEdit(sc) {
     ensureUnlocked(() => {
+      hydrateSheetCustomer(sc);
       const local = upsertLocalFromSheet(sc);
       store.saveCustomers();
       renderCustomers();
@@ -835,7 +1131,7 @@
       memo: sc.memo || '',
       email: '', company: '', dept: '', job: sc.job,
       bank: sc.bank, holder: sc.name, account: sc.account,
-      fromSheet: true, updatedAt: new Date().toISOString()
+      fromSheet: true, sheetRow: sc.row || 0, updatedAt: new Date().toISOString()
     };
     if (rrn) payload.rrnEnc = crypt.enc(rrn, state.master);
     if (found) {
@@ -891,32 +1187,48 @@
     if (!sheetConnected()) return null;
     const cust = currentCustomer();
     if (!cust) return null;
-    const tpl = tplArg || state.template || {};
     const note = $('#sheetSaveNote');
+    // 잠금 상태에서는 암호문을 만들 수 없다 — 평문을 시트로 보내지 않기 위해 건너뛴다 (v1.12.0)
+    if (!isUnlocked()) {
+      if (note) note.textContent = '⚠️ 시트 저장은 잠금 해제 후 가능합니다 (개인정보를 암호화해 저장합니다).';
+      toast('시트 저장은 잠금을 풀고 다시 시도하세요.', 3200);
+      return null;
+    }
+    const tpl = tplArg || state.template || {};
     // 계약자를 분리 입력했으면 청구이력 메모에 [계약자: 이름] 을 함께 남긴다 (열 구조는 그대로)
     const cTag = state.opts.contractorSame === false ? contractorMemoTag(contractorData()) : '';
     const userMemo = ($('#fSheetMemo') ? $('#fSheetMemo').value : '').trim();
     const memo = [userMemo, cTag].filter(Boolean).join(' ').trim();
-    const payload = {
-      action: 'saveClaim',
-      name: cust.name,
+    // 시트로 나가는 원문 — 마스킹 표시값과 이 암호문 안에만 담긴다
+    const plain = {
       rrn: digitsOnly(rrnOf(cust)),
       phone: cust.phone || '',
       address: cust.address || '',
       familyHead: cust.familyHead || '',
-      job: cust.job || cust.dept || '',
+      job: [cust.dept, cust.job].filter(Boolean).join(' / '),
       bank: ($('#fBank').value || '').trim() || cust.bank || '',
       account: ($('#fAccount').value || '').trim() || cust.account || '',
       memo: memo,
+      hospital: ($('#fHospital').value || '').trim(),
+      diagnosis: ($('#fDiagnosis').value || '').trim()
+    };
+    const payload = Object.assign({
+      action: 'saveClaim',
+      name: cust.name,
+      familyHead: plain.familyHead,
+      row: cust.sheetRow || 0,
       insurers: [tpl.insurer].filter(Boolean),
       treatType: deriveTreatType(),
       accidentDate: $('#fAccidentDate').value || '',
-      hospital: ($('#fHospital').value || '').trim(),
-      diagnosis: ($('#fDiagnosis').value || '').trim(),
       // v1.9.0: 청구이력 진행상태·진행메모도 함께 보낸다 (예전 Apps Script는 이 두 값을 무시하고 그대로 기록)
       status: rec ? claimStatusOf(rec) : '접수완료',
       statusMemo: rec ? (rec.progressMemo || '') : ''
-    };
+    }, maskedSheetFields(plain), {
+      hospital: plain.hospital ? MASK_TEXT : '',
+      diagnosis: plain.diagnosis ? MASK_TEXT : '',
+      encPayload: encSheetData(plain),
+      keyHash: sheetKeyHash(plain.rrn, plain.phone)
+    });
     if (note) note.textContent = '☁️ 구글 시트에 저장하는 중…';
     try {
       let res;
@@ -929,6 +1241,11 @@
         res = await api.saveClaimGet(payload);
       }
       if (!res || !res.ok) throw new Error((res && res.error) || '저장 실패');
+      // 다음 저장에서 같은 고객 행을 바로 찾도록 행 번호를 기억한다 (v1.12.0)
+      if (res.customer && res.customer.row) {
+        cust.sheetRow = res.customer.row;
+        store.saveCustomers();
+      }
       if (rec) {
         rec.sheetSaved = true;
         // 나중에 진행상태·메모를 이 행에 바로 반영할 수 있게 행 번호와 등록시각을 기억한다
@@ -997,6 +1314,9 @@
     state.master = pass;
     $('#unlockModal').classList.add('hidden');
     setLockIcon();
+    hydrateSheetCache();          // 이미 받아 둔 시트 목록의 암호문을 그 자리에서 푼다 (v1.12.0)
+    if (!$('#sheetModal').classList.contains('hidden')) renderSheetPanel();
+    if (!$('#importModal').classList.contains('hidden')) renderImportList();
     renderCustomers();
     ensureSheetCustomersLoaded();
     toast('잠금이 해제되었습니다.');
@@ -1623,7 +1943,7 @@
     if (state.sheet.historyAt && Date.now() - state.sheet.historyAt < 5 * 60 * 1000) return state.sheet.history || [];
     const res = await api.history(60);
     if (!res || !res.ok) throw new Error((res && res.error) || '응답 오류');
-    state.sheet.history = res.history || [];
+    state.sheet.history = (res.history || []).map(normSheetHistory);
     state.sheet.historyAt = Date.now();
     return state.sheet.history;
   }
@@ -2470,10 +2790,8 @@
     if (idx >= 0) state.customers[idx] = Object.assign({}, state.customers[idx], payload);
     else state.customers.unshift(payload);
 
-    // v1.10.1 — 구글 시트가 연결돼 있으면 고객정보 탭에도 바로 반영한다
-    const sheetPayload = sheetConnected() ? {
-      action: 'saveCustomer',
-      name: payload.name,
+    // v1.12.0 — 구글 시트에는 마스킹 표시값 + AES-256 암호문만 보낸다 (원문은 나가지 않는다)
+    const plainForSheet = {
       rrn: isUnlocked() ? (rrn || digitsOnly(rrnOf(editing))) : '',
       phone: payload.phone,
       address: payload.address,
@@ -2482,7 +2800,16 @@
       account: payload.account,
       memo: (editing && editing.memo) || '',
       familyHead: payload.familyHead
-    } : null;
+    };
+    const sheetPayload = sheetConnected() ? Object.assign({
+      action: 'saveCustomer',
+      name: payload.name,
+      familyHead: payload.familyHead,
+      row: (editing && editing.sheetRow) || 0
+    }, maskedSheetFields(plainForSheet), {
+      encPayload: encSheetData(plainForSheet),
+      keyHash: sheetKeyHash(plainForSheet.rrn, plainForSheet.phone)
+    }) : null;
 
     store.saveCustomers();
     $('#customerModal').classList.add('hidden');
@@ -2492,15 +2819,26 @@
       toast(editing ? '수정했습니다.' : '고객을 등록했습니다.');
       return;
     }
+    // 암호문을 만들 수 없는 잠금 상태에서는 시트에 쓰지 않는다 — 평문을 보내지 않기 위해서다
+    if (!isUnlocked()) {
+      toast('이 기기에 ' + (editing ? '수정' : '등록') +
+        '했습니다. 시트 저장은 잠금을 풀고 다시 저장하면 됩니다 (개인정보 암호화).', 4600);
+      return;
+    }
 
     const doneMsg = (editing ? '수정' : '등록') + '하고 구글 시트에도 반영했습니다.';
     toast('☁️ 구글 시트에 저장하는 중…', 8000);
     try {
       const res = await api.post(sheetPayload);
       if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
-      updateSheetCustomerCache(sheetPayload);
+      // 다음 수정에서 같은 행을 바로 찾을 수 있게 행 번호를 기억해 둔다
+      if (res.customer && res.customer.row) {
+        const rec = state.customers.find((x) => x.id === payload.id);
+        if (rec) { rec.sheetRow = res.customer.row; store.saveCustomers(); }
+      }
+      updateSheetCustomerCache(payload.name, plainForSheet);
       const created = res.customer && res.customer.status === 'created';
-      toast(doneMsg + (created ? ' (고객정보 새로 추가)' : ' (고객정보 갱신)'), 3200);
+      toast(doneMsg + (created ? ' (고객정보 새로 추가)' : ' (고객정보 갱신)') + ' · 🔒 암호화', 3200);
     } catch (e) {
       // 로컬 저장은 이미 끝났으니 되돌리지 않고, 시트 반영 실패만 알린다
       toast('이 기기에는 ' + (editing ? '수정' : '등록') + '했습니다. 구글 시트 반영은 실패했습니다 — ' +
@@ -2508,14 +2846,14 @@
     }
   }
 
-  /* 고객 등록·수정 뒤 state.sheet.customers 캐시도 같은 내용으로 맞춘다 (v1.10.1).
+  /* 고객 등록·수정 뒤 state.sheet.customers 캐시도 같은 내용으로 맞춘다 (v1.10.1 · v1.12.0 원문 기준).
      이미 시트 목록을 불러온 적이 있을 때만 손댄다 — 불러오기 전에 한 줄만 끼워 넣으면
      목록이 불완전한 채로 굳어 버린다. */
-  function updateSheetCustomerCache(sent) {
+  function updateSheetCustomerCache(name, plain) {
     if (!state.sheet.loadedAt || !Array.isArray(state.sheet.customers)) return;
-    const key = nameKey(sent.name);
-    const rrnD = digitsOnly(sent.rrn || '');
-    const phD = digitsOnly(sent.phone || '');
+    const key = nameKey(name);
+    const rrnD = digitsOnly(plain.rrn || '');
+    const phD = digitsOnly(plain.phone || '');
     const same = (c) => nameKey(c.name) === key && (
       (rrnD && digitsOnly(c.rrn) === rrnD) || (!rrnD && phD && digitsOnly(c.phone) === phD)
     );
@@ -2523,12 +2861,14 @@
     if (!hit && phD) {
       hit = state.sheet.customers.find((c) => nameKey(c.name) === key && digitsOnly(c.phone) === phD) || null;
     }
-    // Apps Script의 upsertCustomer_처럼 빈 값은 기존 값을 지우지 않는다 (v1.10.2)
-    const rec = Object.assign({}, hit || {}, { name: sent.name, updatedAt: new Date().toISOString() });
-    ['rrn', 'phone', 'address', 'familyHead', 'job', 'bank', 'account', 'memo'].forEach((k) => {
-      if (String(sent[k] || '').trim()) rec[k] = sent[k];
+    const rec = Object.assign({}, hit || {}, { name: name, updatedAt: new Date().toISOString() });
+    ['phone', 'address', 'familyHead', 'job', 'bank', 'account', 'memo'].forEach((k) => {
+      if (String(plain[k] || '').trim()) rec[k] = plain[k];
       else if (rec[k] == null) rec[k] = '';
     });
+    if (rrnD) rec.rrn = rrnD;
+    rec.locked = false;
+    rec.plain = false;
     if (hit) Object.assign(hit, rec);
     else state.sheet.customers.push(rec);
   }
@@ -4385,6 +4725,7 @@
     $('#shDisconnect').addEventListener('click', disconnectSheet);
     $('#shLoadCustomers').addEventListener('click', () => loadSheetIntoModal('customers'));
     $('#shLoadHistory').addEventListener('click', () => loadSheetIntoModal('history'));
+    if ($('#shMigrate')) $('#shMigrate').addEventListener('click', migrateSheetEncrypt);
     $('#btnSheetCustomers').addEventListener('click', () => openImportModal('select'));
     $('#custSheet').addEventListener('click', () => openImportModal('fill'));
     $('#impClose').addEventListener('click', closeImportModal);
@@ -4552,4 +4893,11 @@
 
   document.addEventListener('DOMContentLoaded', init);
   window.__cm = state; // 디버그용
+  // 시트 마스킹·암호화 점검용 (테스트·콘솔 확인)
+  window.__cmUtil = {
+    maskRrnText: maskRrnText, maskPhoneText: maskPhoneText, maskAddressText: maskAddressText,
+    maskAccountText: maskAccountText, sheetKeyHash: sheetKeyHash, encSheetData: encSheetData,
+    decSheetData: decSheetData, sheetRowIsPlain: sheetRowIsPlain, historyRowIsPlain: historyRowIsPlain,
+    saveClaimToSheet: saveClaimToSheet
+  };
 })();

@@ -1,13 +1,23 @@
 /*************************************************************
- * 클레임메이트 · 구글 시트 중계 스크립트 (v1.7.0)  — 저장소 공용판
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.8.0)  — 저장소 공용판
  * 시트: 「클레임메이트 고객·청구 관리」
  *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
  *  · GET  ?action=ping       → 연결 확인
  *  · GET  ?action=customers  → 고객정보 목록
  *  · GET  ?action=history    → 청구이력 최근 목록 (limit)
- *  · POST {action:'saveClaim'} → 고객정보 추가/갱신 + 청구이력 1행 추가
+ *  · POST {action:'saveClaim'}    → 고객정보 추가/갱신 + 청구이력 1행 추가
+ *  · POST {action:'saveCustomer'} → 고객정보만 추가/갱신
+ *  · POST {action:'encryptAll'}   → 기존 평문 행을 한 번에 암호화 (v1.8.0)
  *  · GET/POST {action:'updateClaimStatus'} → 청구이력 1행의 진행상태·진행메모 수정 (v1.6.0)
+ *
+ *  ★ v1.8.0 개인정보 보호 ★
+ *    주민등록번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명은
+ *    앱이 마스킹한 표시값만 각 열에 쓰고, 원문은 '암호화데이터' 열에
+ *    AES-256 암호문으로만 보관합니다. 이 스크립트는 암호문을 저장·전달만 하고
+ *    복호화하지 않습니다 (복호화 키는 앱의 마스터 비밀번호, 기기에만 있음).
+ *    '식별해시' 열은 같은 고객 행을 다시 찾기 위한 HMAC-SHA256 앞 32자로,
+ *    원래 값으로 되돌릴 수 없습니다.
  *
  *  설치 (팀원 공통 · 약 2분)
  *   1) 구글 드라이브에서 새 스프레드시트를 만들고 이름을
@@ -28,12 +38,16 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.7.0';
+var VERSION = '1.8.0';
+
+var ENC_COL = '암호화데이터';
+var HASH_COL = '식별해시';
 
 var HEADERS = {
-  '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일', '가족대표'],
+  '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일', '가족대표',
+               HASH_COL, ENC_COL],
   '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각',
-               '진행상태', '진행메모']
+               '진행상태', '진행메모', ENC_COL]
 };
 // 글자로 보관해야 하는 열 (앞자리 0 보존)
 var TEXT_COLS = {
@@ -76,7 +90,7 @@ function getSheet_(name) {
     sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]);
     styleHeader_(sh, HEADERS[name].length);
   }
-  ensureHeaderCols_(sh, name); // 뒤에 늘어난 열(진행상태·진행메모)은 기존 시트에도 붙인다
+  ensureHeaderCols_(sh, name); // 뒤에 늘어난 열(진행상태·진행메모·식별해시·암호화데이터)은 기존 시트에도 붙인다
   applyTextCols_(sh, name);   // 주민번호·전화·계좌 열은 항상 '텍스트' 서식
   return sh;
 }
@@ -90,12 +104,15 @@ function ensureHeaderCols_(sh, name) {
   var added = false;
   headers.forEach(function (h) {
     if (row.indexOf(h) < 0) {
-      row.push(h);
-      sh.getRange(1, row.length, 1, 1).setValue(h);
+      // 마지막 빈 칸을 찾아 그 자리에 넣는다 (빈 열이 남아 있어도 어긋나지 않게)
+      var at = row.length;
+      for (var i = 0; i < row.length; i++) { if (row[i] === '') { at = i; break; } }
+      if (at === row.length) row.push(h); else row[at] = h;
+      sh.getRange(1, at + 1, 1, 1).setValue(h);
       added = true;
     }
   });
-  if (added) styleHeader_(sh, row.length);
+  if (added) styleHeader_(sh, Math.max(sh.getLastColumn(), headers.length));
 }
 
 function styleHeader_(sh, cols) {
@@ -135,6 +152,25 @@ function readRows_(sh, headers) {
   }).filter(function (o) {
     return headers.some(function (h) { return String(o[h]).trim() !== ''; });
   });
+}
+
+/* 머리글 순서에 맞춰 한 행을 덧붙인다 (열 순서가 바뀌어도 어긋나지 않게) */
+function appendRowByHeaders_(sh, name, values) {
+  var H = HEADERS[name];
+  var map = headerMap_(sh, H);
+  var width = Math.max(sh.getLastColumn(), H.length);
+  var row = [];
+  for (var i = 0; i < width; i++) row.push('');
+  H.forEach(function (h) {
+    var col = map[h];
+    if (col >= 0 && col < width && values[h] !== undefined) row[col] = values[h];
+  });
+  sh.appendRow(row);
+  var newRow = sh.getLastRow();
+  (TEXT_COLS[name] || []).forEach(function (col) {
+    sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
+  });
+  return newRow;
 }
 
 /* ---------------- 값 정리 ---------------- */
@@ -177,6 +213,18 @@ function joinList_(v) {
   return str_(v);
 }
 
+/* 같은 값인지 — 마스킹 값·평문 값이 섞여 있어도 같은 사람을 찾도록 */
+function sameRrn_(a, b) {
+  var da = digits_(a), db = digits_(b);
+  if (da.length === 13 && db.length === 13) return da === db;
+  return str_(a) !== '' && str_(a) === str_(b);
+}
+function samePhone_(a, b) {
+  var da = digits_(a), db = digits_(b);
+  if (da.length >= 10 && db.length >= 10) return da === db;
+  return str_(a) !== '' && str_(a) === str_(b);
+}
+
 /* ---------------- 고객정보 ---------------- */
 function listCustomers_() {
   var sh = getSheet_(T_CUSTOMERS);
@@ -192,106 +240,140 @@ function listCustomers_() {
       account: str_(o['계좌번호']),
       familyHead: str_(o['가족대표']),
       memo: str_(o['메모']),
+      hash: str_(o[HASH_COL]),
+      enc: str_(o[ENC_COL]),
+      row: o._row,
       createdAt: str_(o['등록일']),
       updatedAt: str_(o['수정일'])
     };
   }).filter(function (c) { return c.name; });
 }
 
+/* 이름 + (식별해시 → 주민등록번호 → 전화번호) 순으로 기존 고객 행을 찾는다 */
+function findCustomerRow_(sh, rows, c, name) {
+  var hash = str_(c.hash);
+  var i;
+  if (hash) {
+    for (i = 0; i < rows.length; i++) {
+      if (str_(rows[i]['이름']) !== name) continue;
+      if (str_(rows[i][HASH_COL]) === hash) return rows[i];
+    }
+  }
+  var rowHint = Number(c.row) || 0;
+  if (rowHint >= 2) {
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i]._row === rowHint && str_(rows[i]['이름']) === name) return rows[i];
+    }
+  }
+  if (str_(c.rrn)) {
+    for (i = 0; i < rows.length; i++) {
+      if (str_(rows[i]['이름']) !== name) continue;
+      if (sameRrn_(rows[i]['주민등록번호'], c.rrn)) return rows[i];
+    }
+  }
+  if (str_(c.phone)) {
+    for (i = 0; i < rows.length; i++) {
+      if (str_(rows[i]['이름']) !== name) continue;
+      if (samePhone_(rows[i]['전화번호'], c.phone)) return rows[i];
+    }
+  }
+  // 아직 암호화하지 않은 예전 평문 행 — 이름이 같고 암호화데이터·식별해시가 비어 있으면 그 행을 이어받는다
+  for (i = 0; i < rows.length; i++) {
+    if (str_(rows[i]['이름']) !== name) continue;
+    if (str_(rows[i][ENC_COL]) === '' && str_(rows[i][HASH_COL]) === '') return rows[i];
+  }
+  return null;
+}
+
+function customerRow_(c, dates) {
+  var o = {
+    '이름': str_(c.name),
+    '주민등록번호': str_(c.rrn),
+    '전화번호': str_(c.phone),
+    '주소': str_(c.address),
+    '직업': str_(c.job),
+    '은행명': str_(c.bank),
+    '계좌번호': str_(c.account),
+    '메모': str_(c.memo),
+    '수정일': dates.stamp
+  };
+  o[HASH_COL] = str_(c.hash);
+  o[ENC_COL] = str_(c.enc);
+  return o;
+}
+
 /**
- * 이름 + 주민등록번호 로 기존 고객을 찾고, 없으면 이름 + 전화번호 로 한 번 더 찾는다.
- * 없으면 새 행을 추가하고, 있으면 비어 있지 않은 값만 갱신한다.
+ * 이름 + 식별해시/주민등록번호/전화번호 로 기존 고객을 찾고, 없으면 새 행을 추가한다.
+ * enc(암호문)가 있으면 마스킹 값 그대로(빈 값도 포함) 덮어쓰고,
+ * 없으면 예전 방식대로 평문을 정리해 비어 있지 않은 값만 갱신한다.
  */
 function upsertCustomer_(c, dates) {
   var sh = getSheet_(T_CUSTOMERS);
   var H = HEADERS[T_CUSTOMERS];
+  var map = headerMap_(sh, H);
   var rows = readRows_(sh, H);
-  var rrn = digits_(c.rrn);
   var name = str_(c.name);
-  var phone = digits_(c.phone);
+  var secure = str_(c.enc) !== '';
 
-  var found = null;
-  for (var i = 0; i < rows.length; i++) {
-    if (str_(rows[i]['이름']) !== name) continue;
-    if (rrn && digits_(rows[i]['주민등록번호']) === rrn) { found = rows[i]; break; }
+  if (!secure) {
+    // 예전 앱이 보낸 평문 — 표시 형식만 맞춘다
+    c.rrn = digits_(c.rrn) ? fmtRrn_(c.rrn) : str_(c.rrn);
+    c.phone = fmtPhone_(c.phone);
   }
-  if (!found && phone) {
-    for (var j = 0; j < rows.length; j++) {
-      if (str_(rows[j]['이름']) !== name) continue;
-      if (digits_(rows[j]['전화번호']) === phone) { found = rows[j]; break; }
-    }
-  }
+
+  var found = findCustomerRow_(sh, rows, c, name);
 
   if (found) {
-    var map = headerMap_(sh, H);
-    var updates = {
-      '전화번호': fmtPhone_(c.phone),
-      '주소': str_(c.address),
-      '직업': str_(c.job),
-      '은행명': str_(c.bank),
-      '계좌번호': str_(c.account),
-      '메모': str_(c.memo),
-      '수정일': dates.stamp
-    };
-    // 주민등록번호가 비어 있던 기존 행이면 채워 넣는다
-    if (rrn && !digits_(found['주민등록번호'])) updates['주민등록번호'] = fmtRrn_(rrn);
-
-    Object.keys(updates).forEach(function (k) {
-      var val = updates[k];
-      if (val === '' || val == null) return;              // 빈 값은 기존 유지
+    var vals = customerRow_(c, dates);
+    delete vals['이름'];
+    delete vals['등록일'];
+    Object.keys(vals).forEach(function (k) {
       var col = map[k];
       if (col < 0) return;
-      var cell = sh.getRange(found._row, col + 1).setValue(val);
+      var v = vals[k];
+      if (!secure && (v === '' || v == null)) return;      // 빈 값은 기존 유지 (예전 방식)
+      var cell = sh.getRange(found._row, col + 1).setValue(v);
       if ((TEXT_COLS[T_CUSTOMERS] || []).indexOf(col + 1) >= 0) cell.setNumberFormat('@');
     });
-    // 가족 대표(v1.7.0) — 지웠을 때도 반영해야 하므로 별도로 쓴다 (값이 아예 없으면 건드리지 않음)
     if (c.familyHead !== undefined && c.familyHead !== null) {
       var famCol = map['가족대표'];
       if (famCol >= 0) sh.getRange(found._row, famCol + 1).setValue(str_(c.familyHead));
     }
     return { status: 'updated', row: found._row, name: name,
-             rrn: rrn ? fmtRrn_(rrn) : str_(found['주민등록번호']) };
+             rrn: str_(c.rrn) || str_(found['주민등록번호']) };
   }
 
-  var row = [name, rrn ? fmtRrn_(rrn) : '', fmtPhone_(c.phone), str_(c.address),
-             str_(c.job), str_(c.bank), str_(c.account), str_(c.memo),
-             dates.day, dates.stamp, str_(c.familyHead)];
-  sh.appendRow(row);
-  var newRow = sh.getLastRow();
-  // 가족대표 열이 기본 위치(11번째)와 다르면 그 열에 다시 써 준다 (기존 시트에 다른 열이 더 있어도 어긋나지 않게)
-  var famIdx = headerMap_(sh, H)['가족대표'];
-  if (famIdx >= 0 && famIdx !== H.length - 1) {
-    sh.getRange(newRow, famIdx + 1).setValue(str_(c.familyHead));
-  }
-  (TEXT_COLS[T_CUSTOMERS] || []).forEach(function (col) {
-    sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
-  });
-  return { status: 'created', row: newRow, name: name, rrn: rrn ? fmtRrn_(rrn) : '' };
+  var rowVals = customerRow_(c, dates);
+  rowVals['이름'] = name;
+  rowVals['등록일'] = dates.day;
+  rowVals['가족대표'] = str_(c.familyHead);
+  var newRow = appendRowByHeaders_(sh, T_CUSTOMERS, rowVals);
+  return { status: 'created', row: newRow, name: name, rrn: str_(c.rrn) };
 }
 
 /* ---------------- 청구이력 ---------------- */
 function addHistory_(c, b, dates, customerRrn) {
   var sh = getSheet_(T_HISTORY);
-  var rrnText = digits_(c.rrn) ? fmtRrn_(c.rrn) : str_(customerRrn || '');
-  var row = [
-    dates.day,
-    str_(c.name),
-    rrnText,
-    joinList_(b.insurers != null ? b.insurers : b.insurer),
-    str_(b.treatType),
-    fmtDate_(b.accidentDate),
-    str_(b.hospital),
-    str_(b.diagnosis),
-    str_(b.memo),
-    dates.stamp,
-    str_(b.status) || '접수완료',
-    str_(b.statusMemo)
-  ];
-  sh.appendRow(row);
-  var newRow = sh.getLastRow();
-  (TEXT_COLS[T_HISTORY] || []).forEach(function (col) {
-    sh.getRange(newRow, col, 1, 1).setNumberFormat('@');
-  });
+  var secure = str_(b.enc) !== '';
+  var rrnText = secure
+    ? str_(c.rrn)
+    : (digits_(c.rrn) ? fmtRrn_(c.rrn) : str_(customerRrn || ''));
+  var vals = {
+    '접수일자': dates.day,
+    '이름': str_(c.name),
+    '주민등록번호': rrnText,
+    '보험사': joinList_(b.insurers != null ? b.insurers : b.insurer),
+    '치료구분': str_(b.treatType),
+    '사고일': fmtDate_(b.accidentDate),
+    '병원명': str_(b.hospital),
+    '진단명': str_(b.diagnosis),
+    '메모': str_(b.memo),
+    '등록시각': dates.stamp,
+    '진행상태': str_(b.status) || '접수완료',
+    '진행메모': str_(b.statusMemo)
+  };
+  vals[ENC_COL] = str_(b.enc || c.enc);   // saveClaim 은 암호문을 c.enc 로도 넘긴다
+  var newRow = appendRowByHeaders_(sh, T_HISTORY, vals);
   return { row: newRow };
 }
 
@@ -310,12 +392,60 @@ function listHistory_(limit) {
       memo: str_(o['메모']),
       savedAt: str_(o['등록시각']),
       status: str_(o['진행상태']),
-      statusMemo: str_(o['진행메모'])
+      statusMemo: str_(o['진행메모']),
+      enc: str_(o[ENC_COL]),
+      row: o._row
     };
   });
   rows.reverse();                       // 최신이 위로
   var n = Number(limit) || 100;
   return rows.slice(0, n);
+}
+
+/* ---------------- 기존 평문 일괄 암호화 (v1.8.0) ----------------
+   앱이 마스킹 값·암호문·식별해시를 만들어 보내면, 머리글에 있는 열만 골라
+   한 번에 덮어쓴다. 암호화는 앱(브라우저)에서 하고 이 스크립트는 저장만 한다. */
+function encryptAll_(b) {
+  var counts = {
+    customers: writeEncRows_(T_CUSTOMERS, b && b.customers),
+    history: writeEncRows_(T_HISTORY, b && b.history)
+  };
+  return { ok: true, app: 'claimmate-sheet', version: VERSION, counts: counts };
+}
+
+function writeEncRows_(name, list) {
+  if (!list || !list.length) return 0;
+  var sh = getSheet_(name);
+  var H = HEADERS[name];
+  var map = headerMap_(sh, H);
+  var last = sh.getLastRow();
+  if (last < 2) return 0;
+  var width = Math.max(sh.getLastColumn(), H.length);
+  var data = sh.getRange(2, 1, last - 1, width).getValues();
+  var n = 0;
+  list.forEach(function (it) {
+    var idx = (Number(it && it.row) || 0) - 2;
+    if (idx < 0 || idx >= data.length) return;
+    var vals = (it && it.values) || {};
+    Object.keys(vals).forEach(function (k) {
+      var col = map[k];
+      if (col < 0) return;                      // 머리글에 없는 열은 무시
+      data[idx][col] = str_(vals[k]);
+    });
+    if (str_(it.enc)) {
+      var ec = map[ENC_COL];
+      if (ec >= 0) data[idx][ec] = str_(it.enc);
+    }
+    if (name === T_CUSTOMERS && str_(it.hash)) {
+      var hc = map[HASH_COL];
+      if (hc >= 0) data[idx][hc] = str_(it.hash);
+    }
+    n++;
+  });
+  if (!n) return 0;
+  sh.getRange(2, 1, data.length, width).setValues(data);
+  applyTextCols_(sh, name);
+  return n;
 }
 
 /* ---------------- 웹앱 ---------------- */
@@ -346,10 +476,11 @@ function doGet(e) {
         var bodyG = {
           action: 'saveClaim', name: p.name, rrn: p.rrn, phone: p.phone,
           address: p.address, job: p.job, bank: p.bank, account: p.account,
-          familyHead: p.familyHead,
+          familyHead: p.familyHead, row: p.row,
           memo: p.memo, insurers: p.insurers, treatType: p.treatType,
           accidentDate: p.accidentDate, hospital: p.hospital, diagnosis: p.diagnosis,
-          status: p.status, statusMemo: p.statusMemo
+          status: p.status, statusMemo: p.statusMemo,
+          enc: p.encPayload, hash: p.keyHash
         };
         return json_(saveClaim_(bodyG), callback);
       } finally {
@@ -386,11 +517,13 @@ function doPost(e) {
       var dates0 = nowDates_();
       var c0 = { name: body.name, rrn: body.rrn, phone: body.phone, address: body.address,
                  job: body.job, bank: body.bank, account: body.account, memo: body.memo,
-                 familyHead: body.familyHead };
+                 familyHead: body.familyHead, enc: body.encPayload, hash: body.keyHash,
+                 row: body.row };
       if (!str_(c0.name)) return json_({ ok: false, error: '이름이 없습니다.' });
       var r0 = upsertCustomer_(c0, dates0);
       return json_({ ok: true, customer: r0, version: VERSION });
     }
+    if (action === 'encryptAll') return json_(encryptAll_(body));
     return json_({ ok: false, error: '알 수 없는 요청: ' + action });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -413,7 +546,10 @@ function saveClaim_(b) {
     bank: b.bank || '',
     account: b.account || '',
     memo: b.memo || '',
-    familyHead: b.familyHead
+    familyHead: b.familyHead,
+    enc: b.enc || b.encPayload || '',
+    hash: b.hash || b.keyHash || '',
+    row: b.row || 0
   };
   var customer = upsertCustomer_(c, dates);
   var history = addHistory_(c, b, dates, customer.rrn);
@@ -499,5 +635,19 @@ function setup() {
   h.setColumnWidth(7, 200);
   h.setColumnWidth(11, 110);
   h.setColumnWidth(12, 240);
+  // 암호문·해시 열은 눈에 띄지 않게 숨긴다 (값은 그대로 보관)
+  try {
+    var mc = headerMap_(c, HEADERS[T_CUSTOMERS]);
+    [colOf_(mc, HASH_COL), colOf_(mc, ENC_COL)].forEach(function (col) {
+      if (col >= 0) c.hideColumns(col + 1);
+    });
+    var mh = headerMap_(h, HEADERS[T_HISTORY]);
+    var he = colOf_(mh, ENC_COL);
+    if (he >= 0) h.hideColumns(he + 1);
+  } catch (x) { /* 숨기기는 실패해도 그만 */ }
   ss_().toast('클레임메이트 시트 준비 완료');
+}
+
+function colOf_(map, key) {
+  return (map && map[key] !== undefined) ? map[key] : -1;
 }

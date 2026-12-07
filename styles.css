@@ -879,3 +879,11 @@ body.crop-open { overflow: hidden; }
   background: #eef3f8; color: #567; border: 1px solid #dfe7ef;
 }
 .imp-badge.warn { background: #fdf3e7; color: #a5641a; border-color: #f2ddbf; }
+
+/* ---- 시트 개인정보 암호화 안내 (v1.12.0) ---- */
+.sheet-enc-box { border: 1px solid #d6e4f5; background: #f4f9ff; border-radius: 12px; padding: 10px 12px; margin: 12px 0; }
+.sheet-enc-head { display: flex; align-items: center; gap: 8px; }
+.sheet-enc-head strong { font-size: 13px; color: var(--ink, #0f2540); }
+.badge-enc { margin-left: auto; font-size: 10.5px; font-weight: 700; color: #0b6b3a; background: #e3f6e9; border-radius: 999px; padding: 2px 8px; }
+.sheet-enc-box .row-btns { margin-top: 8px; flex-wrap: wrap; }
+.hist-badge.enc { background: #eef4ff; color: #2b4f8a; }
