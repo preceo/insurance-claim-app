@@ -25,7 +25,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.10.1';
+  const APP_VERSION = '1.10.2';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -75,7 +75,9 @@
     lastClaimId: null,     // 방금 발행한 청구 (시트 저장과 연결)
     sheet: {               // 구글 시트에서 불러온 데이터
       customers: [], history: [], view: 'customers',
-      loadedAt: '', online: null, historyAt: 0
+      loadedAt: '', online: null, historyAt: 0,
+      loading: false,      // 자동 불러오기 진행 중 (v1.10.2)
+      autoTried: false     // 이번 실행에서 자동 불러오기를 한 번 시도했는지
     }
   };
 
@@ -366,13 +368,32 @@
 
   async function fetchSheetCustomers() {
     if (!sheetConnected()) throw new Error('시트가 연결되지 않았습니다.');
-    const res = await api.customers();
-    if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
-    state.sheet.customers = (res.customers || []).map(normSheetCustomer).filter((c) => c.name);
-    state.sheet.loadedAt = new Date().toISOString();
-    state.sheet.online = true;
-    updateSheetStatus();
-    return state.sheet.customers;
+    state.sheet.loading = true;
+    try {
+      const res = await api.customers();
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+      state.sheet.customers = (res.customers || []).map(normSheetCustomer).filter((c) => c.name);
+      state.sheet.loadedAt = new Date().toISOString();
+      state.sheet.online = true;
+      updateSheetStatus();
+      return state.sheet.customers;
+    } finally {
+      state.sheet.loading = false;
+    }
+  }
+
+  /* 2단계를 열면 시트 고객을 조용히 한 번 불러온다 (v1.10.2).
+     한 번 불러왔거나 실패하면 다시 시도하지 않고, 실패해도 이 기기 목록은 그대로 둔다. */
+  function ensureSheetCustomersLoaded() {
+    if (!sheetConnected() || state.sheet.loadedAt || state.sheet.autoTried) return;
+    state.sheet.autoTried = true;
+    fetchSheetCustomers()
+      .catch(() => { /* 연결 오류는 조용히 넘긴다 — ☁️ 시트 고객에서 다시 시도 가능 */ })
+      .then(() => {
+        if (state.step === 2) renderCustomers();
+      });
+    // '불러오는 중' 안내가 바로 보이도록 한 번 다시 그린다
+    if (state.step === 2) renderCustomers();
   }
 
   function updateSheetStatus() {
@@ -455,7 +476,8 @@
     if (!ok) return;
     state.settings.sheetUrl = '';
     store.saveSettings();
-    state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null, historyAt: 0 };
+    state.sheet = { customers: [], history: [], view: 'customers', loadedAt: '', online: null, historyAt: 0,
+      loading: false, autoTried: false };
     $('#shUrl').value = '';
     $('#shTestNote').textContent = '';
     updateSheetStatus();
@@ -762,6 +784,12 @@
       toast(sc.name + ' 고객 정보를 입력칸에 채웠습니다. 저장을 누르세요.', 3000);
       return;
     }
+    applySheetCustomer(sc, false);
+  }
+
+  /* 시트 고객을 2단계 고객으로 선택 — 잠금을 풀고 이 기기에도 암호화해 저장한 뒤 3단계로 간다.
+     ☁️ 시트 고객 목록(선택)과 2단계 검색 결과 카드가 같이 쓴다 (v1.10.2). */
+  function applySheetCustomer(sc, fromCard) {
     ensureUnlocked(() => {
       const local = upsertLocalFromSheet(sc);
       state.selectedId = local.id;
@@ -771,8 +799,20 @@
       prefillFromCustomer(local, true);
       updateNextState();
       closeImportModal();
-      toast(local.name + ' 고객을 불러왔습니다. 청구 내용을 입력하세요.', 2800);
+      toast(local.name + ' 고객을 ' + (fromCard ? '시트에서 불러와 이 기기에도 저장했습니다. ' : '불러왔습니다. ') +
+        '청구 내용을 입력하세요.', 2800);
       go(3);
+    });
+  }
+
+  /* 시트에만 있는 고객의 ✏️ — 시트 내용 그대로 수정 창을 연다. 저장하면 시트에도 반영된다. */
+  function openSheetCustomerEdit(sc) {
+    ensureUnlocked(() => {
+      const local = upsertLocalFromSheet(sc);
+      store.saveCustomers();
+      renderCustomers();
+      openCustomerModal(local);
+      toast(sc.name + ' 고객을 시트에서 가져왔습니다. 고친 뒤 저장하면 구글 시트에도 반영됩니다.', 3400);
     });
   }
 
@@ -954,6 +994,7 @@
     $('#unlockModal').classList.add('hidden');
     setLockIcon();
     renderCustomers();
+    ensureSheetCustomersLoaded();
     toast('잠금이 해제되었습니다.');
     const after = unlockAfter; unlockAfter = null;
     if (typeof after === 'function') after();
@@ -1138,6 +1179,8 @@
     if (!c) return '';
     const plain = digitsOnly(c.rrn || c.rrnText || '');
     if (plain.length === 13) return plain;
+    const fromSheet = digitsOnly(c._sheetRrn || '');   // 시트에서 보완한 번호 (v1.10.2)
+    if (fromSheet.length === 13) return fromSheet;
     return digitsOnly(rrnOf(c));
   }
 
@@ -1151,11 +1194,20 @@
     return { yy: d.slice(0, 2), gender: gender, label: d.slice(0, 2) + '년생 · ' + gender };
   }
 
-  /* 같은 이름(공백 제거) 고객 수 — 2명 이상이면 동명이인 */
-  function dupNameCount(c) {
+  /* 같은 이름(공백 제거) 고객 수 — 2명 이상이면 동명이인. withSheet면 시트에만 있는 같은 이름도 센다. */
+  function dupNameCount(c, withSheet) {
     const k = nameKey(c && c.name);
     if (!k) return 0;
-    return state.customers.filter((x) => nameKey(x.name) === k).length;
+    let n = state.customers.filter((x) => nameKey(x.name) === k).length;
+    if (withSheet) {
+      (state.sheet.customers || []).forEach((sc) => {
+        if (nameKey(sc.name) !== k) return;
+        // 이 기기에도 같은 사람이 있으면 위에서 이미 셌으므로 건너뛴다
+        if (state.customers.some((x) => sameSheetPerson(x, sc))) return;
+        n += 1;
+      });
+    }
+    return n;
   }
   function sameNameCustomers(name) {
     const k = nameKey(name);
@@ -1217,19 +1269,93 @@
     return hay.indexOf(ql) >= 0;
   }
 
+  /* ---------------- 시트 고객 통합 검색 (v1.10.2) ---------------- */
+  function sheetRrnOf(c) { return digitsOnly(c && (c.rrn || c.rrnText || c._sheetRrn)); }
+
+  /* 같은 사람인지 — 이름 + 주민번호, 한쪽에 주민번호가 없으면 이름 + 전화번호 */
+  function sameSheetPerson(local, sc) {
+    if (!local || !sc) return false;
+    if (nameKey(local.name) !== nameKey(sc.name)) return false;
+    const lr = rrnDigitsOf(local);
+    const sr = sheetRrnOf(sc);
+    if (lr && sr) return lr === sr;
+    const lp = digitsOnly(local.phone);
+    const sp = digitsOnly(sc.phone);
+    return !!(lp && sp && lp === sp);
+  }
+
+  /* 이 기기 고객 + 같은 사람의 시트 정보 — 비어 있는 칸만 시트 값으로 채운다 */
+  function mergeSheetIntoLocal(local, sc) {
+    const d = Object.assign({}, local);
+    ['phone', 'familyHead', 'address', 'job', 'bank', 'account', 'memo'].forEach((k) => {
+      if (!String(d[k] == null ? '' : d[k]).trim() && String(sc[k] || '').trim()) d[k] = sc[k];
+    });
+    if (!rrnDigitsOf(local) && sheetRrnOf(sc)) d._sheetRrn = sheetRrnOf(sc);
+    d._sheet = sc;
+    return d;
+  }
+
+  /* 시트에만 있는 고객을 카드로 그리기 위한 표시용 객체 */
+  function sheetDisplayCustomer(sc) {
+    return {
+      id: '', name: sc.name, phone: sc.phone || '', familyHead: sc.familyHead || '',
+      address: sc.address || '', job: sc.job || '', bank: sc.bank || '',
+      account: sc.account || '', memo: sc.memo || '',
+      _sheetRrn: sheetRrnOf(sc), _sheetOnly: true, _sheet: sc, fromSheet: true
+    };
+  }
+
+  /* 검색어에 맞는 카드 — 이 기기 고객 먼저, 이어서 시트 고객. 같은 사람은 한 장으로 합친다. */
+  function customerSearchEntries(q, qd) {
+    const sheetList = state.sheet.customers || [];
+    const pairOf = {};       // 이 기기 고객 id → 같은 사람의 시트 고객
+    const twinOf = {};       // 시트 고객 index → 같은 사람의 이 기기 고객
+    state.customers.forEach((local) => {
+      for (let i = 0; i < sheetList.length; i++) {
+        if (twinOf['s' + i]) continue;
+        if (!sameSheetPerson(local, sheetList[i])) continue;
+        pairOf[local.id] = sheetList[i];
+        twinOf['s' + i] = local;
+        break;
+      }
+    });
+    const entries = [];
+    const picked = {};
+    state.customers.forEach((local) => {
+      if (!matchCustomer(local, q, qd)) return;
+      picked[local.id] = true;
+      const sc = pairOf[local.id] || null;
+      entries.push({ c: sc ? mergeSheetIntoLocal(local, sc) : local, local: local, sheet: sc, sheetOnly: false });
+    });
+    sheetList.forEach((sc, i) => {
+      if (!matchCustomer(sc, q, qd)) return;
+      const twin = twinOf['s' + i];
+      if (twin) {
+        // 이 기기 카드가 이미 검색에 걸렸으면 그 카드가 같은 사람을 보여 주고 있다
+        if (picked[twin.id]) return;
+        picked[twin.id] = true;
+        entries.push({ c: mergeSheetIntoLocal(twin, sc), local: twin, sheet: sc, sheetOnly: false });
+        return;
+      }
+      entries.push({ c: sheetDisplayCustomer(sc), local: null, sheet: sc, sheetOnly: true });
+    });
+    return entries;
+  }
+
   function renderCustomers() {
     const list = $('#customerList');
     const q = ($('#custSearch').value || '').trim();
     const qd = digitsOnly(q);
     const total = state.customers.length;
+    const sheetN = (state.sheet.customers || []).length;
     const countEl = $('#custCount');
     const labelEl = $('#custListLabel');
     const mode = q ? 'search' : 'recent';
-    let items = [];
+    let entries = [];
     let matched = 0;
 
     if (mode === 'recent') {
-      // 최근 청구한 고객 → 최근 등록 고객 순으로 최대 8명
+      // 최근 청구한 고객 → 최근 등록 고객 순으로 최대 8명 (이 기기 고객 기준)
       const recents = recentCustomerIds()
         .map((id) => state.customers.find((c) => c.id === id)).filter(Boolean)
         .slice(0, RECENT_LIMIT);
@@ -1237,60 +1363,82 @@
         .filter((c) => recents.indexOf(c) < 0)
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
         .slice(0, Math.max(0, RECENT_LIMIT - recents.length));
-      items = recents.concat(others);
+      const locals = recents.concat(others);
       const sel = currentCustomer();
-      if (sel && items.indexOf(sel) < 0) items.unshift(sel);
+      if (sel && locals.indexOf(sel) < 0) locals.unshift(sel);
+      entries = locals.map((c) => ({ c: c, local: c, sheet: null, sheetOnly: false }));
     } else {
-      const hits = state.customers.filter((c) => matchCustomer(c, q, qd));
-      matched = hits.length;
-      items = hits.slice(0, SEARCH_LIMIT);
+      entries = customerSearchEntries(q, qd);
+      matched = entries.length;
+      if (entries.length > SEARCH_LIMIT) entries = entries.slice(0, SEARCH_LIMIT);
     }
 
+    const sheetNote = !sheetConnected() ? ''
+      : (state.sheet.loading && !state.sheet.loadedAt ? ' · ☁️ 시트 불러오는 중…'
+        : (state.sheet.loadedAt ? ' · ☁️ 시트 ' + sheetN + '명' : ''));
     if (countEl) {
       countEl.textContent = mode === 'recent'
-        ? '이름 또는 연락처 뒤 4자리로 검색하세요 · 총 ' + total + '명'
-        : '전체 고객 ' + total + '명 중 검색 결과 ' + matched + '건' +
+        ? '이름 또는 연락처 뒤 4자리로 검색하세요 · 이 기기 ' + total + '명' + sheetNote
+        : '전체 고객 ' + total + '명' +
+          (state.sheet.loadedAt ? ' + 시트 ' + sheetN + '명' : '') +
+          ' 중 검색 결과 ' + matched + '건' +
           (matched > SEARCH_LIMIT ? ' (상위 ' + SEARCH_LIMIT + '건 표시)' : '');
     }
     if (labelEl) labelEl.textContent = mode === 'recent' ? '최근 청구한 고객' : '검색 결과';
 
     $('#lockBanner').classList.toggle('hidden', isUnlocked());
     list.innerHTML = '';
-    if (!items.length) {
-      list.innerHTML = '<div class="empty-state">' +
-        (mode === 'search'
-          ? '검색 결과가 없습니다.<br>이름 또는 연락처 뒤 4자리로 다시 검색하세요.'
-          : (total ? '아직 청구 이력이 없습니다.<br>＋ 새 고객으로 등록하거나 위에서 검색하세요.'
-                   : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.')) +
-        '</div>';
+    if (!entries.length) {
+      let msg;
+      if (mode === 'search') {
+        if (sheetConnected() && state.sheet.loading) {
+          msg = '검색 결과가 없습니다.<br>☁️ 구글 시트 고객 목록을 불러오는 중입니다… 잠시 후 다시 검색해 보세요.';
+        } else if (sheetConnected() && !state.sheet.loadedAt) {
+          msg = '검색 결과가 없습니다.<br>☁️ 구글 시트 고객 목록을 아직 불러오지 못했습니다.<br>위의 ☁️ 시트 고객 버튼에서 다시 시도할 수 있습니다.';
+        } else {
+          msg = '검색 결과가 없습니다.<br>이름 또는 연락처 뒤 4자리로 다시 검색하세요.' +
+            (sheetConnected() ? '<br>☁️ 시트 고객 ' + sheetN + '명도 함께 검색했습니다.' : '');
+        }
+      } else {
+        msg = total ? '아직 청구 이력이 없습니다.<br>＋ 새 고객으로 등록하거나 위에서 검색하세요.'
+                    : '등록된 고객이 없습니다.<br>＋ 새 고객으로 추가하세요.';
+      }
+      list.innerHTML = '<div class="empty-state">' + msg + '</div>';
       return;
     }
-    items.forEach((c) => {
+    entries.forEach((e) => {
+      const c = e.c;
+      const sheetOnly = e.sheetOnly;
+      const local = e.local;
       const unlocked = isUnlocked();
-      const full = rrnOf(c);
-      const revealed = unlocked && c._reveal;
+      const full = local ? rrnOf(local) : '';
+      const revealed = unlocked && !!(local && local._reveal);
+      // 잠금 상태에서는 주민번호를 복호화할 수 없으므로 시트 번호도 마스킹만 한다
+      const rrnSource = full || (unlocked ? sheetRrnOf(c) : '');
       // 검색 결과에서도 최근 청구(보험사·진단명)를 보여 동명이인을 구분한다 (v1.10)
-      const last = latestClaimOf(c.id);
-      const dupN = dupNameCount(c);
+      const last = local ? latestClaimOf(local.id) : null;
+      const dupN = dupNameCount(c, !!state.sheet.loadedAt);
       const bg = birthGenderOf(c);
       const fam = String(c.familyHead || '').trim();
       const addr = shortAddress(c.address);
+      const isSel = !!(local && local.id === state.selectedId);
       const card = document.createElement('div');
-      card.className = 'customer-card' + (c.id === state.selectedId ? ' selected' : '');
+      card.className = 'customer-card' + (isSel ? ' selected' : '');
       card.innerHTML =
         (dupN > 1 ? '<div class="cust-dup">⚠️ 동명이인 ' + dupN + '명 · 생년·연락처로 구분하세요</div>' : '') +
         '<div class="cust-top">' +
           '<span class="cust-name">' + esc(c.name) + '</span>' +
           (bg ? '<span class="cust-tag" title="주민번호 앞 7자리 기준">' + esc(bg.label) + '</span>' : '') +
+          (sheetOnly ? '<span class="cust-badge sheet" title="구글 시트에만 있는 고객 — 고르면 이 기기에도 암호화해 저장합니다">☁️ 시트</span>' : '') +
           (c.sample ? '<span class="cust-badge">테스트</span>' : '') +
-          (c.id === state.selectedId ? '<span class="cust-badge picked">선택됨</span>' : '') +
+          (isSel ? '<span class="cust-badge picked">선택됨</span>' : '') +
           '<button class="cust-edit" data-act="edit" title="수정">✏️</button>' +
         '</div>' +
         '<div class="cust-rrn-row">' +
           '<span class="cust-rrn ' + (revealed ? '' : 'masked') + '" data-rrn>' +
-            esc(revealed ? prettyRrn(full) : maskRrn(full)) + '</span>' +
-          '<button class="rrn-btn" data-act="reveal" ' + (unlocked ? '' : 'disabled') + '>👁 ' + (revealed ? '숨기기' : '전체보기') + '</button>' +
-          '<button class="rrn-btn" data-act="copy" ' + (unlocked ? '' : 'disabled') + '>📋 복사</button>' +
+            esc(revealed ? prettyRrn(rrnSource) : maskRrn(rrnSource)) + '</span>' +
+          '<button class="rrn-btn" data-act="reveal" ' + (local && unlocked ? '' : 'disabled') + '>👁 ' + (revealed ? '숨기기' : '전체보기') + '</button>' +
+          '<button class="rrn-btn" data-act="copy" ' + (local && unlocked ? '' : 'disabled') + '>📋 복사</button>' +
         '</div>' +
         '<div class="cust-meta">' + esc([c.phone, c.company].filter(Boolean).join(' · ') || '—') + '</div>' +
         (fam || addr ? '<div class="cust-meta cust-meta2">' +
@@ -1300,28 +1448,38 @@
           (last.diagnosis ? ' · ' + esc(last.diagnosis) : (claimCoverageText(last) ? ' · ' + esc(claimCoverageText(last)) : '')) +
           '<span class="cust-st ' + statusClass(last.status) + '">' + esc(claimStatusOf(last)) + '</span></div>' : '') +
         '<div class="cust-actions">' +
-          '<button class="btn ' + (c.id === state.selectedId ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
-            (c.id === state.selectedId ? '선택 완료' : '이 고객으로 청구') + '</button>' +
+          '<button class="btn ' + (isSel ? 'btn-primary' : 'btn-ghost') + ' btn-sm cust-pick" data-act="pick">' +
+            (isSel ? '선택 완료' : '이 고객으로 청구') + '</button>' +
           '<button class="btn btn-ghost btn-sm" data-act="hist">📋 이력</button>' +
         '</div>';
       card.addEventListener('click', (ev) => {
         const act = ev.target.closest('[data-act]');
         if (!act) return;
         const a = act.dataset.act;
-        if (a === 'edit') { openCustomerModal(c); return; }
-        if (a === 'hist') { openHistory(c.id); return; }
+        if (a === 'edit') {
+          if (sheetOnly) openSheetCustomerEdit(e.sheet);
+          else openCustomerModal(c);
+          return;
+        }
+        if (a === 'hist') {
+          if (local) openHistory(local.id);
+          else toast('시트에만 있는 고객입니다. 이 고객으로 청구하면 이 기기 이력에서도 볼 수 있습니다.', 3200);
+          return;
+        }
         if (a === 'reveal') {
-          ensureUnlocked(() => { c._reveal = !c._reveal; renderCustomers(); });
+          if (sheetOnly) { openSheetCustomerEdit(e.sheet); return; }
+          ensureUnlocked(() => { local._reveal = !local._reveal; renderCustomers(); });
           return;
         }
         if (a === 'copy') {
+          if (sheetOnly) { openSheetCustomerEdit(e.sheet); return; }
           ensureUnlocked(async () => {
-            const rrn = rrnOf(c);
+            const rrn = rrnOf(local);
             if (!rrn) return;
             try {
               await navigator.clipboard.writeText(prettyRrn(rrn));
               toast('주민번호를 복사했습니다.');
-            } catch (e) {
+            } catch (err) {
               const ta = document.createElement('textarea');
               ta.value = prettyRrn(rrn); document.body.appendChild(ta); ta.select();
               document.execCommand('copy'); ta.remove();
@@ -1330,7 +1488,10 @@
           });
           return;
         }
-        if (a === 'pick') { pickCustomer(c); }
+        if (a === 'pick') {
+          if (sheetOnly) applySheetCustomer(e.sheet, true);
+          else pickCustomer(local);
+        }
       });
       list.appendChild(card);
     });
@@ -2345,18 +2506,12 @@
     if (!hit && phD) {
       hit = state.sheet.customers.find((c) => nameKey(c.name) === key && digitsOnly(c.phone) === phD) || null;
     }
-    const rec = {
-      name: sent.name,
-      rrn: sent.rrn || '',
-      phone: sent.phone || '',
-      familyHead: sent.familyHead || '',
-      address: sent.address || '',
-      job: sent.job || '',
-      bank: sent.bank || '',
-      account: sent.account || '',
-      memo: sent.memo || (hit ? hit.memo : ''),
-      updatedAt: new Date().toISOString()
-    };
+    // Apps Script의 upsertCustomer_처럼 빈 값은 기존 값을 지우지 않는다 (v1.10.2)
+    const rec = Object.assign({}, hit || {}, { name: sent.name, updatedAt: new Date().toISOString() });
+    ['rrn', 'phone', 'address', 'familyHead', 'job', 'bank', 'account', 'memo'].forEach((k) => {
+      if (String(sent[k] || '').trim()) rec[k] = sent[k];
+      else if (rec[k] == null) rec[k] = '';
+    });
     if (hit) Object.assign(hit, rec);
     else state.sheet.customers.push(rec);
   }
@@ -3673,7 +3828,7 @@
     $('#btnPrev').disabled = state.step === 1;
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
-    if (state.step === 2) { renderCustomers(); renderContractorUI(); }
+    if (state.step === 2) { renderCustomers(); renderContractorUI(); ensureSheetCustomersLoaded(); }
     if (state.step === 1) renderInsurers();
     if (state.step === 4) {
       renderPartyLine();
