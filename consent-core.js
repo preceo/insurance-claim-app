@@ -1,5 +1,5 @@
 /* ============================================================
-   가설동 동의서 자동 작성 — 핵심 로직 (v2.2.0)
+   가설동 동의서 자동 작성 — 핵심 로직 (v2.2.1)
    · KB손보 · 메리츠 · 삼성화재 · DB손보 4개사 양식을 한 코드로 처리한다
    · 화면(consent.html)과 분리된 순수 로직: pdf-lib 만 의존
    · 좌표는 모두 '위에서부터' 잰 pt 단위 (PDF 좌표로 변환해 그림)
@@ -11,7 +11,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  var VERSION = '2.2.0';
+  var VERSION = '2.2.1';
 
   /* ============================================================
      1) KB손보 — 20261206_이매움_가설동.pdf (595x842pt, 3쪽)
@@ -215,6 +215,10 @@
       signer: {
         page: pageIndex, x: 246.4, y: 686.2, w: 51.1, h: 42.1, label: '동의자 서명',
         textSize: 13, textBaseline: 714.0, textX: 272.0,
+        /* DB손보만: 미성년이라 법정대리인이 서명하는 경우에도 동의자 '서명 또는 날인' 칸이
+           비지 않게 피보험자 이름을 이름서명으로 적는다(2026-12-07 지시).
+           서명(손글씨·이름)이 있으면 그 서명이 우선이다. */
+        nameInSignCell: true,
         nameBox: { x: 246.4, y: 669.0, w: 51.1, h: 17.2, size: 9.5, baseline: 679.6, label: '동의자 성명', alwaysFill: true }
       },
       guardian1: {
@@ -476,8 +480,12 @@
 
     /* 4) 서명칸
        한 장에 서명표가 하나면 o.marks, 두 사람분(2·4쪽)이면 o.sections[i] 를 쓴다. */
-    async function drawMark(cell, m) {
-      if (!cell || !m) return;
+    /* nameInSignCell 인 칸(DB손보 동의자)은 그릴 서명이 없으면 fallbackText(피보험자 이름)를
+       서명 자리에 이름서명으로 적는다. 다른 회사 칸은 이 플래그가 없어 동작이 그대로다. */
+    async function drawMark(cell, m, fallbackText) {
+      if (!cell) return;
+      m = m || {};
+      var drew = false;
       var page2 = pages[cell.page];
       var H2 = page2.getHeight();
 
@@ -508,6 +516,7 @@
       }
 
       if (m.dataUrl) {
+        drew = true;
         var png = await doc.embedPng(dataUrlToBytes(m.dataUrl));
         var scale = m.isNameSig
           ? Math.min((cell.w * 0.72) / png.width, ((cell.textSize ? cell.textSize * 1.35 : 20)) / png.height)
@@ -521,6 +530,7 @@
           : H2 - (cell.y + cell.h) + (cell.h - h2) / 2;
         page2.drawImage(png, { x: drawX, y: drawY, width: w2, height: h2 });
       } else if (m.text) {
+        drew = true;
         var tf = await ensureKeyFont().catch(function () { return doc.embedFont(StandardFonts.Helvetica); });
         var txt = String(m.text).trim();
         var fs = cell.textSize || Math.min(cell.h * 0.34, 26);
@@ -535,6 +545,21 @@
           size: fs, font: tf, color: ink
         });
       }
+
+      if (!drew && cell.nameInSignCell) {
+        var fb = String(fallbackText || '').trim();
+        if (!fb) return;
+        var fbFont = await ensureKeyFont();
+        var fbSize = cell.textSize || Math.min(cell.h * 0.34, 26);
+        var fbW = fbFont.widthOfTextAtSize(fb, fbSize);
+        while (fbW > cell.w * 0.92 && fbSize > 6) { fbSize -= 0.25; fbW = fbFont.widthOfTextAtSize(fb, fbSize); }
+        var fbBase = (cell.textBaseline != null) ? cell.textBaseline : cell.y + cell.h / 2 + fbSize * 0.35;
+        page2.drawText(fb, {
+          x: (cell.textX != null) ? cell.textX - fbW / 2 : cell.x + (cell.w - fbW) / 2,
+          y: H2 - fbBase,
+          size: fbSize, font: fbFont, color: ink
+        });
+      }
     }
 
     if (form.sections && o.sections && o.sections.length > 1) {
@@ -545,7 +570,12 @@
         var sm = secMarks[si] || {};
         var keysS = ['signer', 'guardian1', 'guardian2'];
         for (var ks = 0; ks < keysS.length; ks++) {
-          if (sm[keysS[ks]]) await drawMark(sec.sign[keysS[ks]], sm[keysS[ks]]);
+          var kS = keysS[ks];
+          var cellS = sec.sign[kS];
+          var mkS = sm[kS];
+          if (!cellS) continue;
+          if (!mkS && !cellS.nameInSignCell) continue;
+          await drawMark(cellS, mkS, kS === 'signer' ? ((mkS && mkS.nameText) || '') : '');
         }
       }
     } else {
@@ -553,7 +583,11 @@
       var keys = ['signer', 'guardian1'];
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
-        if (marks[k] && form.sign[k]) await drawMark(form.sign[k], marks[k]);
+        var cell = form.sign[k];
+        var mk = marks[k];
+        if (!cell) continue;
+        if (!mk && !cell.nameInSignCell) continue;
+        await drawMark(cell, mk, k === 'signer' ? ((mk && mk.nameText) || o.nameText || '') : '');
       }
     }
 
