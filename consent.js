@@ -1334,9 +1334,11 @@
       renderFolderList();
     } catch (e) {
       box.innerHTML = '<div class="empty">목록을 불러오지 못했습니다 — ' + escapeHtml(e.message || '연결 실패') +
-        '<br><span style="color:#93a1b4">PDF 파일 직접 선택으로도 만들 수 있습니다.</span></div>';
+        '<br><span style="color:#93a1b4">PDF 파일 직접 선택으로도 만들 수 있습니다.</span>' +
+        (state.folderUrl ? '<br><span style="color:#93a1b4">📁 에 넣은 웹앱 주소가 .../exec 로 끝나는지 다시 확인해 주세요.</span>' : '') +
+        '</div>';
       $('#fileCountBadge').textContent = '목록 실패';
-      show($('#noFolderHint'), true);
+      show($('#noFolderHint'), !state.folderUrl);
     }
   }
 
