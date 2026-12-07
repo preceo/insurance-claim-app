@@ -360,6 +360,9 @@
       </div>
     </div>
 
+    <!-- 미성년 자녀 서명 패드 — DB 4쪽 합본에서 자녀 칸마다 하나씩 (consent.js 가 그린다) -->
+    <div id="minorPads" class="hidden"></div>
+
     <label class="mini-toggle" id="guardianToggle">
       <input type="checkbox" id="chkGuardian" />
       <span>만 14세 미만 — 법정대리인(친권자) 서명</span>
@@ -368,7 +371,7 @@
     <div class="g-panel hidden" id="guardianPanel">
       <div class="padwrap">
         <div class="padtop">
-          <div class="who">법정대리인(친권자) <small>(인)</small></div>
+          <div class="who" id="guardianWho">법정대리인(친권자) <small>(인)</small></div>
           <div class="btns">
             <button class="linkbtn" id="btnTypeG1">이름으로 대신</button>
             <button class="linkbtn" id="btnClearG1">지우기</button>
@@ -412,10 +415,10 @@
     </div>
 
     <!-- 공유 시트용 앵커: 완성본이 준비되면 href 에 blob 이 걸린다 -->
-    <a id="shareAnchor" class="btn primary hidden" download style="margin-top:12px">📠 공유 시트 열기 (PDF)</a>
+    <a id="shareAnchor" class="btn primary hidden" download style="margin-top:12px">📠 모바일팩스로 보내기 (공유 창 열기)</a>
   </section>
 
-  <div class="ver" id="verLine">가설동 동의서 v2.2.1 · KB손보 · 메리츠 · 삼성화재 · DB손보</div>
+  <div class="ver" id="verLine">가설동 동의서 v2.2.2 · KB손보 · 메리츠 · 삼성화재 · DB손보</div>
 </main>
 
 <div class="bottombar hidden" id="bottomBar">
@@ -489,7 +492,7 @@
       <li>앱을 열면 <b>가설동 폴더(KB손보·메리츠·삼성화재·현대해상)의 미발송 동의서 목록</b>이 회사 배지와 함께 뜹니다. 회사 탭으로 걸러 볼 수 있습니다.</li>
       <li><b>작성하기</b>를 누르면 그 회사 양식에 맞춰 <b>동의함 전부 체크 + 오늘 날짜 + 고객명</b>이 자동으로 들어갑니다. 날짜는 필요하면 고칠 수 있습니다.</li>
       <li>서명표의 <b>동의자 서명(인)</b> 칸에 손가락으로 서명하거나 <b>이름으로 대신</b>을 누릅니다. 만 14세 미만이면 법정대리인 이름을 적고 서명합니다.</li>
-      <li><b>DB손보</b>는 서류에 따라 2쪽(한 사람) 또는 4쪽(두 사람분 합본)입니다. 4쪽이면 사람 칸에 두 이름이 뜨고, 미성년 칸에는 법정대리인 이름·서명까지 함께 들어갑니다.</li>
+      <li><b>DB손보</b>는 서류에 따라 2쪽(한 사람) 또는 4쪽(두 사람분 합본)입니다. 4쪽이면 사람 칸에 두 이름이 뜨고, 미성년 자녀는 <b>자기 손글씨 서명 패드</b>가 따로 하나 더 생깁니다. 자녀 패드에 쓴 서명은 그 자녀의 <b>동의자 서명 또는 날인</b> 칸에, 법정대리인 서명은 <b>법정대리인</b> 칸에 들어갑니다. 자녀 패드를 비워 두면 동의자 칸에 자녀 이름이 들어갑니다.</li>
       <li><b>공유(모바일팩스)</b> → 팩스번호가 복사됩니다 → 모바일팩스 앱에서 PDF를 고르고 번호를 붙여넣어 전송.</li>
       <li>보낸 서류는 목록에서 사라집니다. 재발송이 필요하면 <b>완료됨 보기</b>에서 다시 꺼내세요.</li>
       <li>현대해상·롯데손보 등 아직 좌표를 준비하지 않은 회사는 <b>자동 기입 없이 안내만</b> 나옵니다. 그 양식이 필요하면 헤니에게 추가를 맡기세요.</li>
@@ -506,7 +509,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/pdf.min.js"></script>
-<script src="consent-core.js?v=2.2.1"></script>
-<script src="consent.js?v=2.2.1"></script>
+<script src="consent-core.js?v=2.2.2"></script>
+<script src="consent.js?v=2.2.2"></script>
 </body>
 </html>

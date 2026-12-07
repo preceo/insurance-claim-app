@@ -1,8 +1,15 @@
 /* ============================================================
-   가설동 동의서 — 화면 로직 (v2.2.1)
+   가설동 동의서 — 화면 로직 (v2.2.2)
    KB손보 · 메리츠 · 삼성화재 · DB손보 4개사. 체크·날짜·성명·서명을 넣어
    완성 PDF를 만들고 모바일팩스로 넘긴다.
    실제 PDF 그리기는 consent-core.js 가 맡는다(로컬 테스트와 같은 코드).
+
+   v2.2.2
+   · 미성년 자녀(피보험자)도 손글씨로 직접 서명한다 — DB손보 4쪽 합본에서
+     자녀 칸마다 '피보험자(미성년) 서명 — 이름' 패드를 따로 하나 더 둔다.
+     자녀 패드에 쓴 서명은 그 자녀의 동의자 '서명 또는 날인' 칸으로 가고,
+     비워 두면 지금처럼 그 칸에 자녀 이름이 들어간다. 성인 단독 서류는 패드 1개 그대로.
+   · 버튼 문구: '공유 시트 열기 (PDF)' → '모바일팩스로 보내기 (공유 창 열기)'. 2026-12-07.
 
    v2.2.1
    · DB손보는 동의자 '서명 또는 날인' 칸이 비지 않게 피보험자 이름을 넣는다
@@ -93,6 +100,8 @@
   var prebuildTimer = null;
   var askCb = null;
   var confirmCb = null;
+  /* 공유 앵커를 화면 밖에만 붙여 두는 스타일(평소 숨김 — 자동 클릭용) */
+  var SHARE_PARKED = 'margin-top:12px;position:absolute;left:-9999px;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;';
 
   /* ---------------- 공용 UI ---------------- */
   var toastTimer = null;
@@ -387,6 +396,111 @@
 
   var pads = {};
 
+  /* ---------------- 미성년 자녀 서명 패드 ----------------
+     한 파일에 사람이 둘이면(DB 4쪽 합본) 서명표도 둘이다. 성인(법정대리인) 서명은 위
+     '동의자 서명' 패드를 그대로 쓰고, 미성년 자녀마다 자기 손글씨 패드를 하나씩 더 만든다.
+     자녀 패드에 쓴 서명은 그 자녀의 동의자 '서명 또는 날인' 칸으로 들어간다.
+     패드 키는 'minor<칸 번호>' 이다(state.sig · state.usingName 도 같은 키를 쓴다). */
+  function minorKey(i) { return 'minor' + i; }
+
+  function minorSections() {
+    var out = [];
+    (state.sections || []).forEach(function (sec, i) { if (sec.minor) out.push({ sec: sec, i: i }); });
+    return out;
+  }
+
+  function resetSignState() {
+    state.sig = { signer: null, guardian1: null, guardian2: null };
+    state.usingName = { signer: false, guardian1: false, guardian2: false };
+    state.gname = { guardian1: '' };
+  }
+
+  function resetMinorPads() {
+    Object.keys(pads).forEach(function (k) { if (k.indexOf('minor') === 0) delete pads[k]; });
+    var wrap = $('#minorPads');
+    if (wrap) wrap.innerHTML = '';
+  }
+
+  function setMinorLabel(i, name) {
+    var key = minorKey(i);
+    var el = document.querySelector('[data-who="' + key + '"]');
+    if (el) el.innerHTML = '피보험자(미성년) 서명 <small>— ' + escapeHtml(name || '이름 없음') + '</small>';
+    var hint = document.querySelector('[data-hint="' + key + '"]');
+    if (hint) hint.textContent = name ? name + ' 님이 직접 서명' : '미성년 자녀가 직접 서명';
+  }
+
+  function renderMinorPads() {
+    var wrap = $('#minorPads');
+    if (!wrap) return;
+    var list = minorSections();
+    resetMinorPads();
+    show(wrap, list.length > 0);
+    list.forEach(function (item) {
+      var key = minorKey(item.i);
+      var box = document.createElement('div');
+      box.className = 'padwrap';
+      box.innerHTML =
+        '<div class="padtop">' +
+          '<div class="who" data-who="' + key + '"></div>' +
+          '<div class="btns">' +
+            '<button type="button" class="linkbtn" data-act="name">이름으로 대신</button>' +
+            '<button type="button" class="linkbtn" data-act="clear">지우기</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="padbox">' +
+          '<canvas class="pad" aria-label="피보험자(미성년) 서명 입력란"></canvas>' +
+          '<div class="padhint" data-hint="' + key + '"></div>' +
+        '</div>';
+      wrap.appendChild(box);
+      var pad = createPad(box.querySelector('canvas'), box.querySelector('.padhint'), key);
+      pads[key] = pad;
+      setMinorLabel(item.i, item.sec.name);
+      box.querySelector('[data-act="name"]').addEventListener('click', function () { useMinorName(item); });
+      box.querySelector('[data-act="clear"]').addEventListener('click', function () { pad.clear(); });
+    });
+  }
+
+  function useMinorName(item) {
+    var key = minorKey(item.i);
+    function apply(v) {
+      var nm = String(v || '').trim();
+      if (!nm) return;
+      item.sec.name = nm;
+      var inp = document.querySelector('#peopleList .prow[data-idx="' + item.i + '"] .pname');
+      if (inp) inp.value = nm;
+      setMinorLabel(item.i, nm);
+      state.usingName[key] = true;
+      state.sig[key] = null;
+      state.blobKey = '';
+      if (pads[key]) pads[key].previewName(nm);
+      toast('이름으로 서명합니다: ' + nm, 2200);
+    }
+    var nm = (item.sec.name || '').trim();
+    if (nm) { apply(nm); return; }
+    askText('피보험자(미성년) 이름', '자녀 이름을 적어 주세요. 그 이름이 자녀 서명 칸에 들어갑니다.', '예: 전민기', '', apply);
+  }
+
+  /* 서명 패드 머리말 — 성인/법정대리인/자녀를 이름으로 구분해 보여 준다 */
+  function updateWhoLabels() {
+    var multi = (state.sections || []).length > 1;
+    var who = $('#signerWho');
+    if (who) {
+      if (multi) {
+        who.innerHTML = '법정대리인(동의자) 서명' +
+          (state.name ? ' <small>— ' + escapeHtml(state.name) + '</small>' : ' <small>법정대리인·동의자 공통</small>');
+      } else if (state.guardian && state.name) {
+        who.innerHTML = '피보험자(미성년) 서명 <small>— ' + escapeHtml(state.name) + '</small>';
+      } else {
+        who.innerHTML = '동의자 서명 <small>서명(인)</small>';
+      }
+    }
+    var gw = $('#guardianWho');
+    if (gw) {
+      var g = (state.gname.guardian1 || '').trim();
+      gw.innerHTML = '법정대리인 서명' + (g ? ' <small>— ' + escapeHtml(g) + '</small>' : ' <small>(인)</small>');
+    }
+  }
+
   /* ---------------- 완성본 미리 만들기 ----------------
      공유 버튼을 누른 그 순간에 <a download> 를 눌러야 폰 공유 시트가 열린다.
      그래서 서명·날짜가 바뀌면 조용히 PDF 를 만들어 두고 href 에 걸어 둔다. */
@@ -409,7 +523,31 @@
     shareUrl = URL.createObjectURL(blob);
     a.href = shareUrl;
     a.download = pdfFileName();
+    /* 버튼은 화면에 띄우지 않고 화면 밖에만 붙여 둔다 — 공유 시트를 여는 자동 클릭용.
+       (아래 📠 공유(모바일팩스) 와 겹쳐 보여 헷갈린다는 2026-12-07 지시) */
+    a.classList.remove('hidden');
+    a.style.cssText = SHARE_PARKED;
+  }
+
+  /* 자동 클릭이 막혔을 때만 버튼을 드러내 손으로 누르게 한다 */
+  function revealShareAnchor(msg) {
+    var a = $('#shareAnchor');
+    if (!a) return;
+    a.style.cssText = 'margin-top:12px;';
     show(a, true);
+    if (msg) toast(msg, 5200);
+  }
+
+  function openShareSheet(blob, opts) {
+    opts = opts || {};
+    setShareAnchor(blob);
+    var a = $('#shareAnchor');
+    var ok = true;
+    try { a.click(); } catch (e) { ok = false; }
+    if (!ok || opts.fallback) {
+      revealShareAnchor('공유 창이 자동으로 열리지 않았습니다 — 주황색 ‘모바일팩스로 보내기’ 버튼을 눌러 주세요.');
+    }
+    return ok;
   }
 
   /* ---------------- PDF 불러오기 ---------------- */
@@ -526,9 +664,7 @@
     show($('#previewBox'), false);
     show($('#previewHint'), false);
     /* 서명 패드는 새 서류를 열 때마다 비운다(다른 사람 서류에 앞사람 서명이 남지 않게) */
-    state.sig = { signer: null, guardian1: null, guardian2: null };
-    state.usingName = { signer: false, guardian1: false, guardian2: false };
-    state.gname = { guardian1: '' };
+    resetSignState();
     if ($('#inG1Name')) $('#inG1Name').value = '';
     Object.keys(pads).forEach(function (k) { pads[k].clear(); });
     state.date = Core.todayParts();
@@ -592,53 +728,74 @@
     if (!box || !list) return;
     var on = (state.sections || []).length > 1;
     show(box, on);
-    var who = $('#signerWho');
-    if (who) who.innerHTML = on ? '서명 <small>법정대리인·동의자 공통</small>' : '동의자 서명 <small>서명(인)</small>';
     list.innerHTML = '';
-    if (!on) return;
-    var mainIdx = mainSectionIndex();
-    state.sections.forEach(function (sec, i) {
-      var row = document.createElement('div');
-      row.className = 'prow';
-      var pages = sec.page === 3 ? '3·4쪽' : '1·2쪽';
-      row.innerHTML =
-        '<span class="pg">' + pages + '</span>' +
-        '<input class="pname" type="text" autocomplete="off" value="' + escapeHtml(sec.name) + '" placeholder="이름" />' +
-        (sec.minor ? '<span class="ptag">미성년</span>' : '') +
-        (sec.minor && state.name ? '<span class="pguard">법정대리인 ' + escapeHtml(state.name) + '</span>' : '');
-      var inp = row.querySelector('.pname');
-      inp.addEventListener('input', function () {
-        sec.name = (inp.value || '').trim();
-        if (i === mainIdx) state.name = sec.name;
-        if (state.usingName.signer && state.name) pads.signer.previewName(state.name);
-        state.blobKey = '';
-        schedulePrebuild();
+    if (on) {
+      var mainIdx = mainSectionIndex();
+      state.sections.forEach(function (sec, i) {
+        var row = document.createElement('div');
+        row.className = 'prow';
+        row.setAttribute('data-idx', String(i));
+        var pages = sec.page === 3 ? '3·4쪽' : '1·2쪽';
+        row.innerHTML =
+          '<span class="pg">' + pages + '</span>' +
+          '<input class="pname" type="text" autocomplete="off" value="' + escapeHtml(sec.name) + '" placeholder="이름" />' +
+          (sec.minor ? '<span class="ptag">미성년</span>' : '') +
+          (sec.minor && state.name ? '<span class="pguard">법정대리인 ' + escapeHtml(state.name) + '</span>' : '');
+        var inp = row.querySelector('.pname');
+        inp.addEventListener('input', function () {
+          sec.name = (inp.value || '').trim();
+          if (i === mainIdx) {
+            state.name = sec.name;
+            updateWhoLabels();
+          }
+          if (state.usingName.signer && state.name) pads.signer.previewName(state.name);
+          if (sec.minor) {
+            setMinorLabel(i, sec.name);
+            var mk = minorKey(i);
+            if (state.usingName[mk] && sec.name && pads[mk]) pads[mk].previewName(sec.name);
+          }
+          state.blobKey = '';
+          schedulePrebuild();
+        });
+        list.appendChild(row);
       });
-      list.appendChild(row);
-    });
+    }
+    updateWhoLabels();
+    renderMinorPads();
     var note = $('#peopleNote');
-    if (note) {
+    if (note && on) {
       var hasMinor = state.sections.some(function (s) { return s.minor; });
       note.textContent = hasMinor
-        ? '미성년 칸은 동의자 이름과 법정대리인 이름·서명이 함께 들어갑니다. 서명은 법정대리인(동의자) 한 사람 것으로 2쪽·4쪽에 들어갑니다.'
-        : '두 사람분이 한 파일에 있습니다. 서명은 ' + (state.sections[mainIdx] ? state.sections[mainIdx].name : '') + ' 님 칸에만 들어가니, 각자 서명이 필요하면 미리보기로 확인하세요.';
+        ? '자녀 패드에 쓴 서명은 자녀의 동의자 칸으로, 성인 서명은 법정대리인 칸(자녀분)과 동의자 칸(성인분)으로 들어갑니다. 자녀 패드를 비워두면 그 칸에 자녀 이름이 들어갑니다.'
+        : '두 사람분이 한 파일에 있습니다. 서명은 ' + (state.sections[mainSectionIndex()] ? state.sections[mainSectionIndex()].name : '') + ' 님 칸에만 들어가니, 각자 서명이 필요하면 미리보기로 확인하세요.';
     }
   }
 
-  /* DB손보 4쪽은 두 사람분 — 서명표마다 이름·서명을 따로 넣는다 */
+  /* DB손보 4쪽은 두 사람분 — 서명표마다 이름·서명을 따로 넣는다.
+     미성년 자녀분은 자녀 패드의 손글씨가 동의자 칸으로 가고, 패드를 비우면
+     지금처럼 nameInSignCell 폴백으로 자녀 이름이 동의자 칸에 들어간다. */
   function sectionMarks() {
     var out = [];
     var sig = state.sig.signer;
     var sigIsName = !!state.usingName.signer;
     if (!sig && sigIsName && state.name) sig = textToPngDataUrl(state.name);
-    (state.sections || []).forEach(function (sec) {
+    var guardianName = (state.name || '').trim();
+    (state.sections || []).forEach(function (sec, si) {
       var m = {};
       var nm = (sec.name || '').trim();
       if (nm) m.signer = { nameText: nm };
       if (sec.minor) {
-        var g = (state.name || '').trim();
-        if (g) {
-          m.guardian1 = { nameText: g };
+        var childKey = minorKey(si);
+        var childSig = state.sig[childKey];
+        var childIsName = !!state.usingName[childKey];
+        if (!childSig && childIsName && nm) childSig = textToPngDataUrl(nm);
+        if (childSig) {
+          m.signer = m.signer || {};
+          m.signer.dataUrl = childSig;
+          m.signer.isNameSig = childIsName;
+        }
+        if (guardianName) {
+          m.guardian1 = { nameText: guardianName };
           if (sig) { m.guardian1.dataUrl = sig; m.guardian1.isNameSig = sigIsName; }
         }
       } else if (nm && state.name && nm === state.name) {
@@ -668,9 +825,7 @@
     renderPeople();
     if ($('#dateBox')) show($('#dateBox'), true);
     if ($('#dateNote')) show($('#dateNote'), false);
-    state.sig = { signer: null, guardian1: null, guardian2: null };
-    state.usingName = { signer: false, guardian1: false, guardian2: false };
-    state.gname = { guardian1: '' };
+    resetSignState();
     state.guardian = false;
     state.nameFill = false;
     setInsurer(Core.DEFAULT_FORM);
@@ -721,6 +876,10 @@
       b: state.boxes, d: state.dateOn ? state.date : null, ins: state.insurer, nf: state.nameFill ? state.name : '',
       p: (state.sections || []).map(function (s) { return s.name + (s.minor ? '*' : ''); }),
       s: { signer: state.sig.signer ? state.sig.signer.length : 0, guardian1: state.guardian && state.sig.guardian1 ? state.sig.guardian1.length : 0, guardian2: state.guardian && state.sig.guardian2 ? state.sig.guardian2.length : 0 },
+      mi: (state.sections || []).map(function (sec, i) {
+        var k = minorKey(i);
+        return state.sig[k] ? state.sig[k].length + (state.usingName[k] ? 'n' : '') : '';
+      }),
       n: state.usingName, gn: state.gname, g: state.guardian, f: state.fileName
     });
   }
@@ -820,8 +979,7 @@
 
     /* 이미 만들어 둔 완성본이 있으면 누른 그 순간에 바로 공유 시트를 연다 */
     if (state.mode === 'mini' && state.blob && state.blobKey === stateKey()) {
-      setShareAnchor(state.blob);
-      try { $('#shareAnchor').click(); } catch (e0) { downloadBlob(state.blob); }
+      openShareSheet(state.blob);
       await faxNoteAndMark();
       return;
     }
@@ -832,11 +990,12 @@
       setShareAnchor(blob);
 
       if (state.mode === 'mini') {
-        /* 미니앱: navigator.share 가 막혀 있어도 <a download>+blob 이 공유 시트를 연다 */
-        var a = $('#shareAnchor');
-        try { a.click(); } catch (e) { downloadBlob(blob); }
+        /* 미니앱: navigator.share 가 막혀 있어도 <a download>+blob 이 공유 시트를 연다.
+           이 경로는 PDF를 그제서야 만드느라 누른 손짓이 끊겨 자동 클릭이 막힐 수 있어,
+           폴백 버튼을 함께 드러내고 화면을 잠시 그대로 둔다. */
+        var opened = openShareSheet(blob, { fallback: true });
         await faxNoteAndMark();
-        setTimeout(clearFile, 1200);
+        setTimeout(clearFile, opened ? 1200 : 15000);
         return;
       }
 
@@ -1483,6 +1642,7 @@
           var v = (input.value || '').trim();
           state.gname[k] = v;
           state.blobKey = '';
+          updateWhoLabels();
           var hint = $(hintSel);
           if (state.usingName[k] && v) pads[padKey].previewName(v);
           if (!state.sig[k] && hint) {
@@ -1525,6 +1685,7 @@
       state.guardian = e.target.checked;
       show($('#guardianPanel'), state.guardian);
       state.blobKey = '';
+      updateWhoLabels();
       if (state.guardian) {
         setTimeout(function () { pads.g1.resize(); }, 40);
         $('#guardianPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
