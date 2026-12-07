@@ -3050,7 +3050,8 @@
     });
     const req = rows.filter((r) => r.level === 'req');
     const missing = req.filter((r) => r.state === 'none');
-    return { rows: rows, req: req, missing: missing, model: model };
+    const done = req.filter((r) => r.state === 'ready');
+    return { rows: rows, req: req, missing: missing, done: done, model: model };
   }
 
   function renderDocCheck() {
@@ -3080,6 +3081,8 @@
       } else if (st.missing.length) {
         badge.textContent = '필수 ' + st.req.length + '건 중 ' + st.missing.length + '건 미첨부';
         badge.classList.add('warn');
+      } else if (st.done.length < st.req.length) {
+        badge.textContent = '필수 ' + st.req.length + '건 점검 완료';
       } else {
         badge.textContent = '필수 ' + st.req.length + '건 준비';
         badge.classList.add('done');
@@ -4081,7 +4084,9 @@
         if (!st.req.length) return '해당 없음';
         return st.missing.length
           ? '필수 ' + st.req.length + '건 중 ' + st.missing.length + '건 미첨부'
-          : '필수 ' + st.req.length + '건 모두 준비';
+          : (st.done.length === st.req.length
+            ? '필수 ' + st.req.length + '건 모두 준비'
+            : '필수 ' + st.done.length + '건 준비 · ' + (st.req.length - st.done.length) + '건 해당없음');
       })()],
       ['출력 구성', multi
         ? '보험사별 청구서 ' + tpls.length + '부' + (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')
