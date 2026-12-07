@@ -5,6 +5,8 @@
      (그레이스케일 → 블러 → Otsu 이분할 → 최대 연결영역 → 볼록 껍질 → 최대면적 사각형 → 에지 스냅)
    - 90° 좌/우 회전, 보정 모드(원본 컬러 · 선명한 문서 · 흑백 스캔)
    - v1.10.3: 문서 보정을 국소 배경 정규화(그림자 제거) + 대비 곡선/Sauvola 로 교체
+   - v1.10.4: 종이 바탕 완전 순백 클리핑(1비트 팩스 대응) + 먼지 점 제거,
+              자동 감지한 사각형을 종이 안쪽으로 당겨 검은 띠 제거
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -23,7 +25,7 @@
     active: false,
     queue: [], qi: 0, att: null,
     img: null, url: '', iw: 0, ih: 0,
-    rot: 0, mode: 'original',
+    rot: 0, mode: 'sharp',   // v1.10.4 — 팩스용 기본값을 '선명한 문서'로
     pts: [], drag: null,
     W: 0, H: 0, dpr: 1,
     base: null, busy: false, hooks: null,
@@ -367,6 +369,59 @@
     return true;
   }
 
+  /* 자동 감지한 사각형을 실제 종이 안쪽으로 당긴다 (v1.10.4)
+     사진 가장자리의 어두운 책상·그림자가 네 변에 조금이라도 걸치면
+     보정 뒤에 검은 띠·얼룩으로 남아 팩스에서 검게 뭉개진다.
+     네 변을 각각 안쪽으로 훑어 '종이'가 시작되는 거리를 재고,
+     변을 그만큼 평행 이동한 뒤 다시 교점을 잡는다(변의 기울기는 그대로 두어
+     표가 비뚤어지지 않는다). 이미 종이 안쪽이면 아주 조금(0.4%)만 들어간다. */
+  function shrinkToPaper(q, g, W, H) {
+    const P = q.map((p) => ({ x: p.x * W, y: p.y * H }));
+    const paper = percentile(g, 0.8);
+    if (paper < 40) return null;
+    const thr = paper * 0.68;
+    const maxShift = Math.max(6, Math.round(Math.min(W, H) * 0.08));
+    const cap = Math.max(2, Math.round(Math.min(W, H) * 0.025));   // 한 변이 움직이는 한계
+    const inset = Math.max(1, Math.round(Math.min(W, H) * 0.004));
+    const cx = (P[0].x + P[1].x + P[2].x + P[3].x) / 4;
+    const cy = (P[0].y + P[1].y + P[2].y + P[3].y) / 4;
+    const lines = [];
+    for (let i = 0; i < 4; i++) {
+      const a = P[i], b = P[(i + 1) % 4];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < 8) return null;
+      const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
+      let nx = -dy, ny = dx;
+      if ((cx - a.x) * nx + (cy - a.y) * ny < 0) { nx = -nx; ny = -ny; }   // 안쪽 방향
+      const found = [];
+      for (let t = 0.04; t <= 0.961; t += 0.02) {
+        const sx = a.x + dx * len * t, sy = a.y + dy * len * t;
+        for (let s = 0; s <= maxShift; s++) {
+          const px = Math.round(sx + nx * s), py = Math.round(sy + ny * s);
+          if (px < 0 || py < 0 || px >= W || py >= H) continue;
+          if (g[py * W + px] >= thr) { found.push(s); break; }
+        }
+      }
+      let shift = 0;                       // 이미 종이 안쪽이면 그대로 둔다(글자를 자르지 않게)
+      if (found.length >= 10) {
+        found.sort((m, n) => m - n);
+        const p80 = found[Math.min(found.length - 1, Math.floor(found.length * 0.8))];
+        if (p80 > 0) shift = Math.min(p80 + inset, cap);
+      }
+      lines.push({ px: a.x + nx * shift, py: a.y + ny * shift, dx: dx, dy: dy });
+    }
+    const out = [];
+    for (let i = 0; i < 4; i++) {
+      const p = lineCross(lines[(i + 3) % 4], lines[i]);
+      if (!p) return null;
+      out.push({ x: p.x / W, y: p.y / H });
+    }
+    if (!isConvex(out)) return null;
+    const a0 = quadArea(q), a1 = quadArea(out);
+    if (!(a1 > a0 * 0.72 && a1 < a0 * 1.01)) return null;
+    return out;
+  }
+
   // 축소 이미지(긴 변 240~320px)에서 문서 네 꼭짓점을 찾는다
   function detectQuad(imgData, W, H) {
     const t0 = nowMs();
@@ -407,7 +462,9 @@
 
     if (!best) return { ok: false, pts: insetPts(0.02), ms: Math.round(nowMs() - t0) };
     const snapped = snapQuad(best.pts, mag, W, H);
-    const pts = snapped || best.pts;
+    let pts = snapped || best.pts;
+    const inner = shrinkToPaper(pts, g, W, H);   // 어두운 책상·그림자가 걸치지 않게 안쪽으로
+    if (inner) pts = inner;
     return { ok: true, pts: pts, area: quadArea(pts), snapped: !!snapped, ms: Math.round(nowMs() - t0) };
   }
 
@@ -1021,121 +1078,99 @@
     return out;
   }
 
-  /* ---------------- 문서 보정(그림자 제거 · 대비 · 이진화) --------------
-     v1.10.3 — 모바일팩스 수준 문서 보정.
-      1) 종이 '밝기' 지도를 국소 추정한다:
-           블록 휘도 평균 → 가까운 최대값(반경 3칸, 가는 글자·표 선 제거)
-           + 먼 평균(반경 10칸, 큰 검정 덩어리·도장은 주변 종이로 메움)
-           → 둘 중 밝은 쪽 → 쌍선형 업샘플.
-      2) 화소 ÷ 종이 밝기 × 255 로 조명을 없앤다(한 배율 → 도장·색 인쇄의 색조 유지).
-      3) 종이색이 노랗거나 푸르면 전역 화이트밸런스로 중성 흰색에 맞춘다.
-      4) 종이 대비 55% 아래는 검정, 97% 이상은 순백으로 펴는 대비 곡선 + 약한 언샤프.
-      5) 흑백 스캔은 같은 정규화 위에 Sauvola 적응 이진화(창 평균·표준편차).
+  /* ---------------- 문서 보정(종이 순백 · 1비트 팩스 대응) --------------
+     v1.10.4 — 모바일팩스로 그대로 보내도 깨지지 않는 보정.
+     모바일팩스는 PDF 페이지를 1비트 흑백(디더링)으로 바꾸므로,
+     보정 결과에 연한 회색 바탕이나 그림자가 조금이라도 남으면 검은 점으로 뭉개진다.
+     그래서 '선명한 문서'와 '흑백 스캔' 모두 종이를 완전 순백(255)으로 클리핑한다.
+
+      1) 종이 밝기 지도를 두 번 반복해 추정한다(조명·그림자 제거).
+           블록 휘도 평균 → 가까운 최대값(±3칸: 가는 글자·표 선을 걸러낸다)
+           + 먼 평균(±10칸: 도장·검은 덩어리를 주변 종이로 메운다) → 쌍선형 업샘플.
+         휘도를 이 종이 밝기로 나눈 '비율'(종이=1.0)을 두 번 반복하면
+         종이 바탕이 화면 어디서나 0.99 안팎으로 평평해진다.
+      2) 비율 0.945 이상은 곧바로 순백(255) — 종이 질감·미세 잡음이 남지 않는다.
+      3) 그 아래는 (0.945 → 0.78) 구간을 잉크 곡선으로 펴서 글자·표 선·도장·QR만
+         진하게 남긴다. 홀로 떨어진 옅은 점(먼지·JPEG 잡음)은 지운다.
+      4) 원래 색을 살려 밝기만 잉크 곡선에 맞추므로 빨간 도장은 붉게 남는다.
+      5) 흑백 스캔은 같은 비율 위에서 0.90 미만을 검정으로 끊고, 1픽셀짜리 점은 지운다.
      전역 히스토그램 스트레치와 달리 화소마다 자기 주변 종이를 기준으로 삼으므로
      그림자 진 쪽이 시커멓게 뭉개지지 않고, 배경은 순백으로 날아간다.
   */
-  const BG_FLOOR = 10;     // 종이 밝기 하한 — 이보다 어두우면 복구 불가로 본다
-  const GAIN_MAX = 20;     // 최대 증폭(아주 어두운 그림자에서 잡음이 폭주하지 않게)
-  const TONE_LO = 0.55;    // 종이 밝기의 55%보다 어두우면 잉크(검정)
-  const TONE_HI = 0.97;    // 97% 이상은 순백
-  const SHARP_AMT = 0.35;  // 언샤프 세기(작은 글씨·가는 선 보존)
-  const NEAR_R = 3;        // 가까운 배경 반경(격자 칸) ≈ 화면 24~96px
-  const FAR_R = 10;        // 먼 배경 반경(격자 칸) ≈ 화면 80~320px
-  const FAR_FLOOR = 0.85;  // 먼 배경은 이 비율까지만 신뢰(그림자 그라데이션 보호)
-  const BW_MIN_T = 90;     // 흑백 스캔 임계값 하한(균일한 검정 덩어리 보존)
+  const PAPER_MIN = 10;      // 종이 밝기 하한 — 이보다 어두우면 복구 불가로 본다
+  const PAPER_PASS = 2;      // 종이 밝기 지도 반복 횟수
+  const SHARP_HI = 0.945;    // 국소 종이의 94.5% 이상 → 순백(255)
+  const SHARP_LO = 0.86;     // 78% 이하 → 완전 잉크
+  const SHARP_GAM = 0.5;     // 잉크 곡선(1보다 작을수록 진하게)
+  const SPECK_LIGHT = 0.55;  // 이보다 옅은 잉크가
+  const SPECK_CORE = 0.78;   // 주변에 진한 잉크 없이 홀로 있으면 먼지로 보고 지운다
+  const BW_CUT = 0.88;       // 흑백 스캔: 국소 종이의 90% 미만 → 검정
+  const NEAR_R = 3;          // 가까운 배경 반경(격자 칸) ≈ 화면 24~96px
+  const FAR_R = 10;          // 먼 배경 반경(격자 칸) ≈ 화면 80~320px
+  const FAR_FLOOR = 0.85;    // 먼 배경은 이 비율까지만 신뢰(그림자 그라데이션 보호)
 
   function enhancePixels(d, W, H, mode, mask) {
     const n = W * H;
     if (!n || W < 2 || H < 2) return;
-    const B = buildBackground(d, W, H);
-    const gw = B.gw, gh = B.gh, step = B.step, plane = B.plane;
 
-    // x축 보간 계수는 한 번만
-    const gx0 = new Int32Array(W), gx1 = new Int32Array(W), gxf = new Float32Array(W);
-    for (let x = 0; x < W; x++) {
-      let g = x / step - 0.5;
-      if (g < 0) g = 0; else if (g > gw - 1) g = gw - 1;
-      const i0 = Math.floor(g);
-      gx0[x] = i0;
-      gx1[x] = Math.min(i0 + 1, gw - 1);
-      gxf[x] = g - i0;
+    // 0) 휘도
+    const lum = new Float32Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      lum[i] = d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114;
     }
 
-    const lum = new Uint8ClampedArray(n);
-    const bgL = new Uint8Array(n);
-    let pR = 0, pG = 0, pB = 0, pN = 0;   // 종이색 합(화이트밸런스용)
+    // 1) 조명·그림자 제거 — 국소 종이 대비 비율(종이=1)을 두 번 반복
+    let ratio = ratioMap(lum, W, H);
+    for (let k = 1; k < PAPER_PASS; k++) ratio = ratioMap(ratio, W, H);
 
-    // 1) 종이 밝기로 나눠 조명 제거 + 휘도 저장 + 종이색 표본 누적
-    for (let y = 0; y < H; y++) {
-      let gy = y / step - 0.5;
-      if (gy < 0) gy = 0; else if (gy > gh - 1) gy = gh - 1;
-      const j0 = Math.floor(gy), jf = gy - j0, j1 = Math.min(j0 + 1, gh - 1);
-      const r0 = j0 * gw, r1 = j1 * gw;
-      const w00 = 1 - jf, w01 = jf;
-      const row = y * W, dp = row * 4;
-      for (let x = 0; x < W; x++) {
-        const a0 = gx0[x], a1 = gx1[x], f = gxf[x], g0 = 1 - f;
-        const q00 = g0 * w00, q10 = f * w00, q01 = g0 * w01, q11 = f * w01;
-        let bg = plane[r0 + a0] * q00 + plane[r0 + a1] * q10 + plane[r1 + a0] * q01 + plane[r1 + a1] * q11;
-        if (bg < BG_FLOOR) bg = BG_FLOOR;
-        let g2 = 255 / bg;
-        if (g2 > GAIN_MAX) g2 = GAIN_MAX;
-        const p = dp + x * 4;
-        const nr = d[p] * g2, ng = d[p + 1] * g2, nb = d[p + 2] * g2;
-        const i = row + x;
-        bgL[i] = bg > 255 ? 255 : bg;
-        const l = nr * 0.299 + ng * 0.587 + nb * 0.114;
-        lum[i] = l > 255 ? 255 : l;
-        if (l > 200) { pR += nr; pG += ng; pB += nb; pN++; }
-        if (!mask || mask[i]) {
-          d[p] = nr > 255 ? 255 : nr;
-          d[p + 1] = ng > 255 ? 255 : ng;
-          d[p + 2] = nb > 255 ? 255 : nb;
-        }
-      }
+    // 2) 종이색(화이트밸런스) — 종이로 판정된 화소의 평균색을 중성 흰색에 맞춘다
+    let wr = 1, wg = 1, wb = 1, pR = 0, pG = 0, pB = 0, pN = 0;
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      if (ratio[i] >= 0.94) { pR += d[p]; pG += d[p + 1]; pB += d[p + 2]; pN++; }
     }
-
-    // 2) 화이트밸런스 — 종이 표본이 충분할 때만(색조는 유지, 종이만 중성 흰색으로)
-    let wr = 1, wg = 1, wb = 1;
     if (pN > 500) {
       wr = clamp(255 / Math.max(1, pR / pN), 0.85, 1.25);
       wg = clamp(255 / Math.max(1, pG / pN), 0.85, 1.25);
       wb = clamp(255 / Math.max(1, pB / pN), 0.85, 1.25);
-      const wl = 0.299 * wr + 0.587 * wg + 0.114 * wb;
-      for (let i = 0; i < n; i++) {
-        const v = lum[i] * wl;
-        lum[i] = v > 255 ? 255 : v;
-      }
+      const wl = 0.299 * wr + 0.587 * wg + 0.114 * wb;   // 밝기는 건드리지 않고 색만
+      wr /= wl; wg /= wl; wb /= wl;
     }
 
-    if (mode === 'bw') { sauvola(d, lum, bgL, W, H, mask, wr, wg, wb); return; }
-    sharpenTone(d, lum, bgL, W, H, mask, wr, wg, wb);
+    // 3) 잉크 지도 t (0=종이, 1=완전 잉크)
+    const t = new Float32Array(n);
+    const span = SHARP_HI - SHARP_LO;
+    for (let i = 0; i < n; i++) {
+      const r = ratio[i];
+      if (mode === 'bw') { t[i] = r < BW_CUT ? 1 : 0; continue; }
+      let v = (SHARP_HI - r) / span;
+      if (v <= 0) { t[i] = 0; continue; }
+      if (v > 1) v = 1;
+      t[i] = Math.pow(v, SHARP_GAM);
+    }
+    if (mode === 'bw') despeckleDots(t, W, H);
+    else despeckle(t, W, H);
+
+    // 4) 잉크를 다시 칠한다 — 종이는 순백, 잉크는 원래 색을 유지한 채 진하게
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      if (mask && !mask[i]) continue;
+      const ti = t[i];
+      if (mode === 'bw' || ti <= 0) {
+        // 흑백 스캔은 완전한 0/255, 문서 모드는 종이를 순백으로
+        const v = mode === 'bw' ? (ti > 0 ? 0 : 255) : 255;
+        d[p] = d[p + 1] = d[p + 2] = v;
+        d[p + 3] = 255;
+        continue;
+      }
+      const L = lum[i] > 1 ? lum[i] : 1;
+      const k = (255 * (1 - ti)) / L;
+      d[p] = d[p] * wr * k;
+      d[p + 1] = d[p + 1] * wg * k;
+      d[p + 2] = d[p + 2] * wb * k;
+      d[p + 3] = 255;
+    }
   }
 
-  // 종이 밝기 지도: 블록 휘도 평균 → (가까운 최대값 ↔ 먼 평균) → 격자
-  function buildBackground(d, W, H) {
-    const step = clamp(Math.round(Math.min(W, H) / 120), 4, 16);
-    const gw = Math.max(2, Math.ceil(W / step)), gh = Math.max(2, Math.ceil(H / step));
-    const cn = gw * gh;
-    const mean = new Float32Array(cn), cnt = new Float32Array(cn);
-    for (let y = 0; y < H; y++) {
-      const row = y * W * 4, by = Math.min(gh - 1, (y / step) | 0);
-      for (let x = 0; x < W; x++) {
-        const p = row + x * 4, bi = by * gw + Math.min(gw - 1, (x / step) | 0);
-        mean[bi] += d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114;
-        cnt[bi]++;
-      }
-    }
-    for (let i = 0; i < cn; i++) mean[i] /= (cnt[i] || 1);
-    const near = smooth3(maxFilter3(mean, gw, gh, NEAR_R), gw, gh);
-    const far = boxBlurGrid(mean, gw, gh, FAR_R);
-    for (let i = 0; i < cn; i++) {
-      const fv = far[i] * FAR_FLOOR;
-      if (fv > near[i]) near[i] = fv;
-    }
-    return { plane: near, gw: gw, gh: gh, step: step };
-  }
-
+  // 격자 최댓값(±r칸) — 가는 글자·표 선을 종이 밝기에서 걸러낸다
   function maxFilter3(src, gw, gh, r) {
     const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
     for (let y = 0; y < gh; y++) {
@@ -1162,6 +1197,7 @@
     return out;
   }
 
+  // 격자 3x3 평균 — 최댓값 지도의 계단을 부드럽게
   function smooth3(src, gw, gh) {
     const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
     for (let y = 0; y < gh; y++) {
@@ -1204,109 +1240,124 @@
     return out;
   }
 
-  // 대비 곡선 + 약한 언샤프(3x3 평균 기준). 깊은 그림자는 잡음을 눌러 평탄하게.
-  function sharpenTone(d, lum, bgL, W, H, mask, wr, wg, wb) {
-    const span = TONE_HI - TONE_LO;
-    let hPrev = new Float32Array(W), hCur = new Float32Array(W), hNext = new Float32Array(W);
-    const hblur = (y, out) => {
-      const yy = y < 0 ? 0 : (y > H - 1 ? H - 1 : y);
-      const row = yy * W;
-      for (let x = 0; x < W; x++) {
-        const a = lum[row + (x > 0 ? x - 1 : 0)];
-        const b = lum[row + x];
-        const c = lum[row + (x < W - 1 ? x + 1 : W - 1)];
-        out[x] = (a + b + c) / 3;
-      }
-    };
-    hblur(0, hPrev); hblur(0, hCur); hblur(1, hNext);
-
+  // 국소 종이 밝기로 나눈 비율 지도(종이≈1.0). src는 '밝을수록 종이'인 배열이면 된다.
+  function ratioMap(src, W, H) {
+    const step = clamp(Math.round(Math.min(W, H) / 120), 4, 16);
+    const gw = Math.max(2, Math.ceil(W / step)), gh = Math.max(2, Math.ceil(H / step));
+    const cn = gw * gh;
+    const mean = new Float32Array(cn), cnt = new Float32Array(cn);
     for (let y = 0; y < H; y++) {
-      if (y > 0) {
-        const t = hPrev; hPrev = hCur; hCur = hNext; hNext = t;
-        hblur(y + 1, hNext);
-      }
-      const row = y * W, dp = row * 4;
+      const row = y * W, by = Math.min(gh - 1, (y / step) | 0);
       for (let x = 0; x < W; x++) {
+        const bi = by * gw + Math.min(gw - 1, (x / step) | 0);
+        mean[bi] += src[row + x];
+        cnt[bi]++;
+      }
+    }
+    for (let i = 0; i < cn; i++) mean[i] /= (cnt[i] || 1);
+    const near = smooth3(maxFilter3(mean, gw, gh, NEAR_R), gw, gh);
+    const far = boxBlurGrid(mean, gw, gh, FAR_R);
+    for (let i = 0; i < cn; i++) {
+      const fv = far[i] * FAR_FLOOR;
+      if (fv > near[i]) near[i] = fv;
+    }
+    // 종이 기준값(상위 10% 지점) — 아주 어두운 영역의 증폭을 막는 하한으로만 쓴다
+    const P = percentile(src, 0.9);
+    const floor = Math.max(P * 0.05, 0.02);
+
+    const out = new Float32Array(W * H);
+    const gx0 = new Int32Array(W), gx1 = new Int32Array(W), gxf = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      let g = x / step - 0.5;
+      if (g < 0) g = 0; else if (g > gw - 1) g = gw - 1;
+      const i0 = Math.floor(g);
+      gx0[x] = i0;
+      gx1[x] = Math.min(i0 + 1, gw - 1);
+      gxf[x] = g - i0;
+    }
+    for (let y = 0; y < H; y++) {
+      let gy = y / step - 0.5;
+      if (gy < 0) gy = 0; else if (gy > gh - 1) gy = gh - 1;
+      const j0 = Math.floor(gy), jf = gy - j0, j1 = Math.min(j0 + 1, gh - 1);
+      const r0 = j0 * gw, r1 = j1 * gw;
+      const w00 = 1 - jf, w01 = jf;
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const a0 = gx0[x], a1 = gx1[x], f = gxf[x], g0 = 1 - f;
+        let B = near[r0 + a0] * g0 * w00 + near[r0 + a1] * f * w00 +
+                near[r1 + a0] * g0 * w01 + near[r1 + a1] * f * w01;
+        if (B < floor) B = floor;
         const i = row + x;
-        if (mask && !mask[i]) continue;
-        const l = lum[i];
-        const b = (hPrev[x] + hCur[x] + hNext[x]) / 3;
-        const bg = bgL[i] < BG_FLOOR ? BG_FLOOR : bgL[i];
-        let gain = 255 / bg;
-        if (gain > GAIN_MAX) gain = GAIN_MAX;
-        let wsh = (gain - 4) / 8;
-        if (wsh < 0) wsh = 0; else if (wsh > 1) wsh = 1;
-        const e = l + (b - l) * wsh * 0.85;          // 복구가 어려운 영역의 잡음 억제
-        let s = e + SHARP_AMT * (e - b);             // 약한 언샤프
-        if (s < 0) s = 0; else if (s > 255) s = 255;
-        let t = (s / 255 - TONE_LO) / span;
-        if (t < 0) t = 0; else if (t > 1) t = 1;
-        const k = s > 0.5 ? (t * 255) / s : t * 255;
-        const p = dp + x * 4;
-        let r = d[p] * wr * k, g = d[p + 1] * wg * k, bl = d[p + 2] * wb * k;
-        let ww = (bg - 16) / 12;                     // 거의 검은 그림자 → 흰 종이로
-        if (ww < 1) {
-          if (ww < 0) ww = 0;
-          const wv = 255 * (1 - ww);
-          r = r * ww + wv; g = g * ww + wv; bl = bl * ww + wv;
+        const v = src[i] / B;
+        out[i] = v > 1.6 ? 1.6 : v;      // 과도한 증폭 방지
+      }
+    }
+    return out;
+  }
+
+  // 옅은 잉크가 주변에 진한 잉크 없이 홀로 떨어진 점이면 지운다(먼지·JPEG 잡음)
+  function despeckle(t, W, H) {
+    const src = t.slice();
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x, v = src[i];
+        if (v <= 0 || v >= SPECK_LIGHT) continue;
+        let mx = 0;
+        for (let dy = -1; dy <= 1 && mx < SPECK_CORE; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= H) continue;
+          const rr = yy * W;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= W) continue;
+            const w = src[rr + xx];
+            if (w > mx) mx = w;
+          }
         }
-        d[p] = r > 255 ? 255 : r;
-        d[p + 1] = g > 255 ? 255 : g;
-        d[p + 2] = bl > 255 ? 255 : bl;
+        if (mx < SPECK_CORE) t[i] = 0;
       }
     }
   }
 
-  // Sauvola 적응 이진화 — 창 안 평균·표준편차로 임계값을 정한다(그림자·얼룩에 강함)
-  function sauvola(d, lum, bgL, W, H, mask, wr, wg, wb) {
-    const span = TONE_HI - TONE_LO;
-    // 대비 곡선만 먼저 적용(임계값이 종이/잉크 기준이 되도록)
-    for (let i = 0, n = W * H; i < n; i++) {
-      let t = (lum[i] / 255 - TONE_LO) / span;
-      if (t < 0) t = 0; else if (t > 1) t = 1;
-      lum[i] = t * 255;
-    }
-    const r = clamp(Math.round(Math.min(W, H) / 40), 8, 40);
-    const kk = 0.26, RR = 128;
-    const colSum = new Float64Array(W), colSq = new Float64Array(W);
+  // 1비트 스캔에서 홀로 찍힌 점(3x3에 자기 포함 2개 이하)을 지운다
+  function despeckleDots(t, W, H) {
+    const src = t.slice();
     for (let y = 0; y < H; y++) {
-      const addY = y + r, remY = y - r - 1;
-      if (addY < H) {
-        const rw = addY * W;
-        for (let x = 0; x < W; x++) { const v = lum[rw + x]; colSum[x] += v; colSq[x] += v * v; }
-      }
-      if (remY >= 0) {
-        const rw = remY * W;
-        for (let x = 0; x < W; x++) { const v = lum[rw + x]; colSum[x] -= v; colSq[x] -= v * v; }
-      }
-      const top = y - r < 0 ? 0 : y - r;
-      const bot = y + r > H - 1 ? H - 1 : y + r;
-      const areaY = bot - top + 1;
-      const xr = r > W - 1 ? W - 1 : r;
-      let sum = 0, sq = 0;
-      for (let x = 0; x <= xr; x++) { sum += colSum[x]; sq += colSq[x]; }
-      const row = y * W, dp = row * 4;
+      const row = y * W;
       for (let x = 0; x < W; x++) {
-        const xa = x - r < 0 ? 0 : x - r;
-        const xb = x + r > W - 1 ? W - 1 : x + r;
-        const area = (xb - xa + 1) * areaY;
-        const mean = sum / area;
-        let varr = sq / area - mean * mean;
-        if (varr < 0) varr = 0;
-        const std = Math.sqrt(varr);
-        let T = mean * (1 + kk * (std / RR - 1));
-        if (T < BW_MIN_T) T = BW_MIN_T;          // 균일하게 어두운 덩어리(도장·QR) 보존
         const i = row + x;
-        const addX = x + r + 1, remX = x - r;
-        if (addX < W) { sum += colSum[addX]; sq += colSq[addX]; }
-        if (remX >= 0) { sum -= colSum[remX]; sq -= colSq[remX]; }
-        if (mask && !mask[i]) continue;
-        const v = bgL[i] < 16 ? 255 : (lum[i] < T ? 0 : 255);
-        const p = dp + x * 4;
-        d[p] = d[p + 1] = d[p + 2] = v;
-        d[p + 3] = 255;
+        if (src[i] <= 0) continue;
+        let c = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= H) continue;
+          const rr = yy * W;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= W) continue;
+            if (src[rr + xx] > 0) c++;
+          }
+        }
+        if (c <= 2) t[i] = 0;
       }
     }
+  }
+
+  // 배열의 백분위(히스토그램 512칸)
+  function percentile(arr, q) {
+    let max = 0;
+    for (let i = 0; i < arr.length; i++) if (arr[i] > max) max = arr[i];
+    if (max <= 0) return 0;
+    const bins = 512, hist = new Uint32Array(bins), k = (bins - 1) / max;
+    for (let i = 0; i < arr.length; i++) hist[Math.min(bins - 1, (arr[i] * k) | 0)]++;
+    const goal = arr.length * q;
+    let acc = 0;
+    for (let b = 0; b < bins; b++) {
+      acc += hist[b];
+      if (acc >= goal) return b / k;
+    }
+    return max;
   }
 
   window.ClaimCrop = {
@@ -1316,6 +1367,8 @@
     // 검증용: 임의의 ImageData에서 문서 경계 감지만 따로 돌린다
     detect: (imgData, w, h) => detectQuad(imgData, w, h),
     // 검증용: 임의의 ImageData에 문서 보정(그림자 제거·이진화)만 따로 돌린다
-    enhance: (imgData, w, h, mode) => enhancePixels(imgData.data, w, h, mode)
+    enhance: (imgData, w, h, mode) => enhancePixels(imgData.data, w, h, mode),
+    // 검증용: 원본 캔버스를 네 꼭짓점으로 원근 보정만 따로 돌린다
+    warp: (srcCanvas, pts) => warp(srcCanvas, pts)
   };
 })();
