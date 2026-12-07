@@ -1308,10 +1308,18 @@
   /* 검색어에 맞는 카드 — 이 기기 고객 먼저, 이어서 시트 고객. 같은 사람은 한 장으로 합친다. */
   function customerSearchEntries(q, qd) {
     const sheetList = state.sheet.customers || [];
+    const byName = {};       // 이름(공백 제거) → 시트 고객 index 목록 — 이름이 같은 것끼리만 비교한다
+    sheetList.forEach((sc, i) => {
+      const k = nameKey(sc.name);
+      if (!k) return;
+      (byName[k] || (byName[k] = [])).push(i);
+    });
     const pairOf = {};       // 이 기기 고객 id → 같은 사람의 시트 고객
     const twinOf = {};       // 시트 고객 index → 같은 사람의 이 기기 고객
     state.customers.forEach((local) => {
-      for (let i = 0; i < sheetList.length; i++) {
+      const list = byName[nameKey(local.name)] || [];
+      for (let j = 0; j < list.length; j++) {
+        const i = list[j];
         if (twinOf['s' + i]) continue;
         if (!sameSheetPerson(local, sheetList[i])) continue;
         pairOf[local.id] = sheetList[i];
