@@ -2934,10 +2934,10 @@
     if (ctx.outpatient) {
       profs.forEach((p) => {
         if (p.tier === 'hyundai') {
-          add('detail', '진료비 세부내역서', 'req', '현대해상은 통원도 세부내역서 기본', p.name);
+          add('detail', '진료비 세부내역서', 'req', '통원도 세부내역서 기본', p.name);
         } else if (p.tier === 'samsung') {
-          if (amount >= 50000) add('detail', '진료비 세부내역서', 'req', '삼성화재: 비급여 5만원 이상이면 필수', p.name);
-          else add('detail', '진료비 세부내역서', 'chk', '삼성화재: 비급여 5만원 미만은 생략 가능(2017.4 이후 가입은 전 건 필요)', p.name);
+          if (amount >= 50000) add('detail', '진료비 세부내역서', 'req', '비급여 5만원 이상이면 필수', p.name);
+          else add('detail', '진료비 세부내역서', 'chk', '비급여 5만원 미만은 생략 가능(2017.4 이후 가입은 전 건 필요)', p.name);
         } else if (amount > 30000) {
           add('detail', '진료비 세부내역서', 'req', '3만원 초과 통원은 기본 첨부', p.name);
         } else {
@@ -2951,10 +2951,10 @@
     if (ctx.outpatient) {
       profs.forEach((p) => {
         if (p.tier === 'hyundai') {
-          add('prescription', '처방전 (질병분류기호)', 'req', '현대해상은 금액과 무관하게 필요', p.name);
+          add('prescription', '처방전 (질병분류기호)', 'req', '금액과 무관하게 필요', p.name);
         } else if (p.tier === 'samsung') {
-          if (!amount) add('prescription', '처방전 (질병분류기호)', 'chk', '삼성화재: 3만원 이상이면 필수', p.name);
-          else if (amount >= 30000) add('prescription', '처방전 (질병분류기호)', 'req', '삼성화재: 3만원 이상이면 필수', p.name);
+          if (!amount) add('prescription', '처방전 (질병분류기호)', 'chk', '3만원 이상이면 필수', p.name);
+          else if (amount >= 30000) add('prescription', '처방전 (질병분류기호)', 'req', '3만원 이상이면 필수', p.name);
           else add('prescription', '처방전 (질병분류기호)', 'opt', '3만원 미만은 생략 가능', p.name);
         } else if (!amount) {
           add('prescription', '처방전 (질병분류기호)', 'chk', '3만원 초과 통원이면 필수', p.name);
