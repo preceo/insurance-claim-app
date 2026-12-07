@@ -15,6 +15,8 @@
    - v1.10.0: 고객 가족 대표(familyHead) 입력·배지·검색 · 동명이인 확인(생년·성별 태그, ⚠️ 동명이인 배지, 중복 등록 확인창, 주소 요약)
    - v1.10.1: 고객 등록·수정 때 구글 시트 고객정보 탭에 즉시 반영(POST action=saveCustomer) · 실패해도 이 기기 저장은 유지하고 안내
    - v1.10.4: 사진 보정을 모바일팩스 1비트 출력에 맞춰 종이 순백 클리핑·먼지 제거, 자동 테두리를 종이 안쪽으로 · 기본 모드 '선명한 문서'
+   - v1.11.0: 5단계 필요 서류 체크리스트 — 청구 유형·진료비 금액대·보험사별 기준으로 필수/확인 서류를 자동 표시,
+              항목 터치로 미첨부→준비됨→해당없음, 첨부 파일명으로 자동 체크, 빠진 필수 서류 한 줄 경고(차단 없음)
    ============================================================ */
 (function () {
   'use strict';
@@ -26,7 +28,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.10.4';
+  const APP_VERSION = '1.11.0';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -70,6 +72,7 @@
     suggest: null,          // 지금 띄울 직전 계약자 추천 { name, rrn, relation, bank, account, holder, source }
     contractorFor: null,    // 지금 계약자 입력이 묶인 피보험자 id
     consent: { all: true, groups: {} },  // 상세 동의서(2~5p) '동의함' 체크
+    docCheck: { manual: {}, nonBenefit: false, amount: '' },  // 5단계 필요 서류 체크리스트 (v1.11.0) — manual: 사용자가 직접 고른 상태
     claimLog: [],          // 발행한 청구 이력(localStorage)
     hist: { open: false, customerId: null, q: '', status: '', period: 'all' },   // status·period: v1.9.0 대시보드 필터
     histHidden: [],        // 시트에서 온 이력 중 화면에서 감춘 id (v1.8.3)
@@ -2379,6 +2382,7 @@
     state.pdfName = '';
     state.result = null;
     state.lastClaimId = null;
+    resetDocCheck();
     pad.clear();
     pad2.clear();
     renderAttachments();
@@ -2802,6 +2806,342 @@
     return out.toDataURL('image/png');
   }
 
+  /* ---------------- 필요 서류 체크리스트 (v1.11.0) --------------
+     기준: 각 보험사 공개 '보험금 청구 필요서류' 안내(2026-12 확인)와 손해보험협회
+     실손 청구서류 표준안. 청구 유형(입원/통원/수술/진단…) + 진료비 금액대 +
+     선택한 보험사별 기준을 합쳐 가장 엄격한 쪽을 '필수'로 보여준다.
+     차단하지 않고 체크·경고만 한다(실무 진행을 막지 않음). */
+  const DOC_STATE_ICON = { none: '⬜', ready: '✅', na: '➖' };
+  const DOC_STATE_LABEL = { none: '미첨부', ready: '준비됨', na: '해당없음' };
+  const DOC_LEVEL_RANK = { req: 2, chk: 1, opt: 0 };
+  const DOC_LEVEL_LABEL = { req: '필수', chk: '확인', opt: '선택' };
+
+  /* 보험사별 청구서류 기준 — tier
+     std     : 협회 표준안(통원 3만원 초과 처방전, 입원 50만원 초과 진단서)
+     samsung : 통원 처방전 3만원 이상 / 세부내역서 비급여 5만원 이상(2017.4 이후 가입은 전 건)
+     hyundai : 통원은 금액과 무관하게 처방전·세부내역서 */
+  const DOC_INSURER = {
+    db: { name: 'DB손보', tier: 'std' },
+    kb: { name: 'KB손보', tier: 'std' },
+    samsung: { name: '삼성화재', tier: 'samsung' },
+    hyundai: { name: '현대해상', tier: 'hyundai' },
+    meritz: { name: '메리츠화재', tier: 'std', note: '다친 경우 사고사실확인서를 요청할 수 있어요' },
+    hanwha: { name: '한화손보', tier: 'std' },
+    heungkuk: { name: '흥국화재', tier: 'std' },
+    nh: { name: 'NH농협손보', tier: 'std' },
+    hana: { name: '하나손보', tier: 'std' },
+    lina: { name: '라이나손보', tier: 'std' },
+    yebyeol: { name: '예별손보', tier: 'std' }
+  };
+
+  /* 첨부 파일명에서 서류를 알아본다 */
+  const DOC_KEYWORDS = {
+    receipt: /(영수증|계산서|수납|receipt)/i,
+    detail: /(세부\s*내역|세부내역서|상세내역|명세서|detail)/i,
+    prescription: /(처방전|처방|약제|prescription)/i,
+    pharmacy: /(약국|약제비|pharmacy)/i,
+    admission: /(입퇴원|입원확인|퇴원확인|진료확인서|재원확인|admission)/i,
+    surgery: /(수술확인|수술기록|수술|surgery)/i,
+    diagnosis: /(진단서|진단명|diagnosis)/i,
+    xray: /(x-?ray|엑스레이|mri|\bct\b|초진|영상|방사선)/i,
+    opinion: /(소견서|소견|의무기록|진료기록|진료차트)/i,
+    death: /(사망진단|사망신고|death)/i,
+    disability: /(후유장해|장해|disability)/i,
+    accident: /(사실확인|사고확인|경찰|소방|교통사고)/i,
+    family: /(가족관계|상세가족)/i
+  };
+
+  function docAmount() {
+    const el = $('#docAmount');
+    const n = Number(digitsOnly(el ? el.value : state.docCheck.amount) || 0);
+    return n > 0 ? n : 0;
+  }
+  function docNonBenefit() {
+    const el = $('#docNonBenefit');
+    return el ? !!el.checked : !!state.docCheck.nonBenefit;
+  }
+  function wonText(n) {
+    return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  /* 피보험자가 만 19세 미만인지 — 주민번호 앞자리·성별자리로 계산(잠금 상태면 알 수 없음) */
+  function insuredIsMinor() {
+    const c = currentCustomer();
+    if (!c) return false;
+    const d = rrnDigitsOf(c);
+    if (d.length !== 13) return false;
+    const g = d.charAt(6);
+    let year = 0;
+    if ('3478'.indexOf(g) >= 0) year = 2000 + Number(d.slice(0, 2));
+    else if ('1256'.indexOf(g) >= 0) year = 1900 + Number(d.slice(0, 2));
+    else if (g === '9' || g === '0') year = 1800 + Number(d.slice(0, 2));
+    if (!year) return false;
+    const now = new Date();
+    let age = now.getFullYear() - year;
+    const mm = Number(d.slice(2, 4)), dd = Number(d.slice(4, 6));
+    if (now.getMonth() + 1 < mm || (now.getMonth() + 1 === mm && now.getDate() < dd)) age -= 1;
+    return age < 19;
+  }
+
+  /* 청구 유형 읽기 — 양식마다 코드가 달라(입원/통원 vs 입원일당/실손의료비) 뜻으로 맞춘다 */
+  function docClaimContext() {
+    const claims = state.claims || {};
+    const cov = Array.isArray(claims.claimCoverage)
+      ? claims.claimCoverage.slice()
+      : (claims.claimCoverage ? [claims.claimCoverage] : []);
+    const has = (...vals) => vals.some((v) => cov.indexOf(v) >= 0);
+    const treat = claims.treatType || '';
+    const inpatient = treat === '입원' || has('입원');
+    const outpatient = treat === '통원' || has('통원') || !inpatient;
+    const detailText = [
+      ($('#fDiagnosis') || {}).value || '',
+      ($('#fDetail') || {}).value || ''
+    ].join(' ');
+    return {
+      cov: cov, treat: treat, inpatient: inpatient, outpatient: outpatient,
+      surgery: has('수술', '수술비'),
+      diagBenefit: has('진단', '진단비'),
+      death: has('사망'),
+      disability: has('장해'),
+      accidentType: claims.accidentType || '',
+      text: detailText
+    };
+  }
+
+  function docCheckModel() {
+    const ctx = docClaimContext();
+    const amount = docAmount();
+    const nonBenefit = docNonBenefit();
+    const profs = selectedTemplates().map((t) => DOC_INSURER[t.id] || { name: t.shortName || t.insurer || t.id, tier: 'std' });
+    const items = [];
+    const add = (key, label, level, note, who) => {
+      let cur = items.find((i) => i.key === key);
+      if (!cur) {
+        cur = { key: key, label: label, level: level, notes: [], who: [] };
+        items.push(cur);
+      }
+      if (DOC_LEVEL_RANK[level] > DOC_LEVEL_RANK[cur.level]) cur.level = level;
+      if (note && cur.notes.indexOf(note) < 0) cur.notes.push(note);
+      if (who && cur.who.indexOf(who) < 0) cur.who.push(who);
+    };
+    const nonBenefitHint = nonBenefit || /도수|체외충격파|비급여|주사|한방|물리치료/.test(ctx.text);
+
+    /* 1) 공통 기본 */
+    add('receipt', '진료비 계산서·영수증', 'req', '표준영수증만 인정 · 카드전표·납입확인서 불가');
+
+    /* 2) 진료비 세부내역서 — 입원은 기본, 통원은 금액대·보험사별로 다르다 */
+    if (ctx.inpatient) add('detail', '진료비 세부내역서', 'req', '입원은 기본 첨부');
+    if (ctx.outpatient) {
+      profs.forEach((p) => {
+        if (p.tier === 'hyundai') {
+          add('detail', '진료비 세부내역서', 'req', '현대해상은 통원도 세부내역서 기본', p.name);
+        } else if (p.tier === 'samsung') {
+          if (amount >= 50000) add('detail', '진료비 세부내역서', 'req', '삼성화재: 비급여 5만원 이상이면 필수', p.name);
+          else add('detail', '진료비 세부내역서', 'chk', '삼성화재: 비급여 5만원 미만은 생략 가능(2017.4 이후 가입은 전 건 필요)', p.name);
+        } else if (amount > 30000) {
+          add('detail', '진료비 세부내역서', 'req', '3만원 초과 통원은 기본 첨부', p.name);
+        } else {
+          add('detail', '진료비 세부내역서', 'chk', '비급여 항목이 없으면 생략 가능', p.name);
+        }
+      });
+    }
+    if (nonBenefitHint) add('detail', '진료비 세부내역서', 'req', '비급여 항목이 있어 필수');
+
+    /* 3) 처방전 — 통원 3만원 초과면 질병분류기호 필요(삼성은 3만원 이상, 현대는 금액 무관) */
+    if (ctx.outpatient) {
+      profs.forEach((p) => {
+        if (p.tier === 'hyundai') {
+          add('prescription', '처방전 (질병분류기호)', 'req', '현대해상은 금액과 무관하게 필요', p.name);
+        } else if (p.tier === 'samsung') {
+          if (!amount) add('prescription', '처방전 (질병분류기호)', 'chk', '삼성화재: 3만원 이상이면 필수', p.name);
+          else if (amount >= 30000) add('prescription', '처방전 (질병분류기호)', 'req', '삼성화재: 3만원 이상이면 필수', p.name);
+          else add('prescription', '처방전 (질병분류기호)', 'opt', '3만원 미만은 생략 가능', p.name);
+        } else if (!amount) {
+          add('prescription', '처방전 (질병분류기호)', 'chk', '3만원 초과 통원이면 필수', p.name);
+        } else if (amount > 30000) {
+          add('prescription', '처방전 (질병분류기호)', 'req', '3만원 초과 통원은 질병분류기호 필요', p.name);
+        } else {
+          add('prescription', '처방전 (질병분류기호)', 'opt', '3만원 이하는 생략 가능(약국 영수증은 필요)', p.name);
+        }
+      });
+      add('pharmacy', '약국 영수증 (약제비)', 'chk', '약을 처방받았으면 병원 영수증과 따로 필요');
+    } else if (ctx.inpatient) {
+      add('prescription', '처방전 (퇴원약)', 'opt', '퇴원 처방약을 함께 청구할 때만');
+    }
+
+    /* 4) 입원 */
+    if (ctx.inpatient) {
+      add('admission', '입퇴원확인서', 'req', '진단명·질병분류코드·입퇴원기간 기재');
+      if (!amount || amount > 500000) {
+        add('diagnosis', '진단서', 'req', amount ? '입원 50만원 초과는 진단서 필수' : '입원 50만원 초과면 진단서 필수');
+      } else {
+        add('diagnosis', '진단서', 'opt', '50만원 이하 입원은 입퇴원확인서로 대체 가능');
+      }
+    }
+
+    /* 5) 담보별 */
+    if (ctx.surgery) add('surgery', '수술확인서', 'req', '수술명·수술일·질병분류코드 기재 · 필요 시 수술기록지');
+    if (ctx.diagBenefit) add('diagnosis', '진단서', 'req', '진단비 청구는 진단명·질병분류코드가 찍힌 진단서');
+    if (ctx.death) add('death', '사망진단서', 'req', '사망일시·원인·질병분류코드 기재');
+    if (ctx.disability) add('disability', '후유장해진단서', 'req', '장해율·향후 치료 의견 기재');
+
+    /* 6) 상해·골절 */
+    if (ctx.accidentType === '교통사고') {
+      add('accident', '교통사고 사실확인원', 'chk', '경찰·보험사 사고확인서를 진단서와 함께');
+    } else if (ctx.accidentType === '상해') {
+      add('accident', '사고 입증서류', 'opt', '사고사실확인서·목격자 진술 등을 요청받을 수 있어요');
+    }
+    if (ctx.accidentType === '상해' || ctx.accidentType === '교통사고') {
+      profs.forEach((p) => { if (p.note) add('accident', '사고 입증서류', 'opt', p.note, p.name); });
+    }
+    if (/골절|인대|파열|염좌|탈골/.test(ctx.text) || ctx.accidentType === '상해' || ctx.accidentType === '교통사고') {
+      add('xray', '영상자료(X-ray·MRI)·초진차트', 'chk', '골절·수술·검사 청구는 영상·초진차트 요청이 잦아요');
+    }
+
+    /* 7) 비급여 특이진료 — 보완 요청이 가장 잦은 구간 */
+    if (nonBenefitHint) {
+      add('opinion', '의사 소견서·의무기록', 'chk', '도수·체외충격파·비급여 주사는 소견서·진료기록 요청이 잦아요');
+    }
+
+    /* 8) 미성년자 */
+    if (insuredIsMinor()) {
+      add('family', '가족관계증명서 (상세)', 'chk', '미성년자 청구는 법정대리인 확인용으로 함께 요청돼요');
+    }
+
+    const order = ['receipt', 'detail', 'prescription', 'pharmacy', 'admission', 'diagnosis', 'surgery', 'xray', 'opinion', 'death', 'disability', 'accident', 'family'];
+    items.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    return { items: items, amount: amount, ctx: ctx, profs: profs };
+  }
+
+  /* 첨부 파일명으로 자동 인식한 서류 */
+  function docMatched() {
+    const out = {};
+    (state.attachments || []).forEach((a) => {
+      const name = String(a.name || '');
+      if (!name) return;
+      Object.keys(DOC_KEYWORDS).forEach((k) => {
+        if (!DOC_KEYWORDS[k].test(name)) return;
+        // '진료비세부내역서'는 영수증이 아니다
+        if (k === 'receipt' && /세부|상세\s*내역/.test(name) && !/영수증|계산서/.test(name)) return;
+        out[k] = out[k] || [];
+        if (out[k].indexOf(name) < 0) out[k].push(name);
+      });
+    });
+    return out;
+  }
+
+  /* 지금 항목의 상태 — 사용자가 직접 고른 값 > 첨부에서 인식 > 미첨부 */
+  function docStateOf(key, matched) {
+    const m = matched || docMatched();
+    if (state.docCheck.manual && state.docCheck.manual[key]) return state.docCheck.manual[key];
+    if (m[key] && m[key].length) return 'ready';
+    return 'none';
+  }
+
+  function docCheckStatus() {
+    const model = docCheckModel();
+    const matched = docMatched();
+    const rows = model.items.map((it) => {
+      const st = docStateOf(it.key, matched);
+      return {
+        key: it.key, label: it.label, level: it.level, notes: it.notes, who: it.who,
+        state: st, auto: st === 'ready' && !(state.docCheck.manual || {})[it.key], file: (matched[it.key] || [])[0] || ''
+      };
+    });
+    const req = rows.filter((r) => r.level === 'req');
+    const missing = req.filter((r) => r.state === 'none');
+    return { rows: rows, req: req, missing: missing, model: model };
+  }
+
+  function renderDocCheck() {
+    const box = $('#docCheckList');
+    if (!box) return;
+    const st = docCheckStatus();
+    const rows = st.rows;
+    const ctx = st.model.ctx;
+    const sub = $('#docCheckSub');
+    if (sub) {
+      const kinds = [];
+      if (ctx.inpatient) kinds.push('입원');
+      if (ctx.outpatient) kinds.push('통원');
+      if (ctx.surgery) kinds.push('수술비');
+      if (ctx.diagBenefit) kinds.push('진단비');
+      if (ctx.death) kinds.push('사망');
+      if (ctx.disability) kinds.push('후유장해');
+      const names = st.model.profs.map((p) => p.name);
+      sub.textContent = (kinds.length ? kinds.join(' · ') : '청구 유형 미선택') +
+        (names.length ? ' · ' + names.join(' · ') + ' 기준' : ' · 보험사 미선택');
+    }
+    const badge = $('#docCheckBadge');
+    if (badge) {
+      badge.classList.remove('warn', 'done');
+      if (!st.req.length) {
+        badge.textContent = '서류 없음';
+      } else if (st.missing.length) {
+        badge.textContent = '필수 ' + st.req.length + '건 중 ' + st.missing.length + '건 미첨부';
+        badge.classList.add('warn');
+      } else {
+        badge.textContent = '필수 ' + st.req.length + '건 준비';
+        badge.classList.add('done');
+      }
+    }
+    box.innerHTML = '';
+    if (!rows.length) {
+      box.innerHTML = '<p class="mini-note">3단계에서 청구 유형을 고르면 필요한 서류가 여기에 맞춰집니다.</p>';
+    }
+    rows.forEach((r) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'doc-row st-' + r.state;
+      btn.dataset.doc = r.key;
+      btn.dataset.state = r.state;
+      btn.setAttribute('aria-label', r.label + ' ' + DOC_STATE_LABEL[r.state]);
+      const note = [r.notes[0] || '', r.who.length ? r.who.join('·') + ' 기준' : ''].filter(Boolean).join(' · ');
+      btn.innerHTML =
+        '<span class="doc-state">' + DOC_STATE_ICON[r.state] + ' ' + DOC_STATE_LABEL[r.state] + '</span>' +
+        '<span class="doc-body">' +
+          '<span class="doc-name">' + esc(r.label) +
+            (r.auto ? '<span class="doc-auto">첨부 인식</span>' : '') + '</span>' +
+          (note ? '<span class="doc-note">' + esc(note) + '</span>' : '') +
+        '</span>' +
+        '<span class="doc-level lv-' + r.level + '">' + DOC_LEVEL_LABEL[r.level] + '</span>';
+      box.appendChild(btn);
+    });
+
+    const warn = $('#docCheckWarn');
+    if (warn) {
+      const show = st.missing.length > 0;
+      warn.classList.toggle('hidden', !show);
+      if (show) {
+        warn.innerHTML = '⚠️ 빠진 서류가 있으면 보험사에서 보완 요청이 나올 수 있어요' +
+          '<br><span>' + esc(st.missing.map((r) => r.label).join(', ')) + '</span>';
+      }
+    }
+    const note = $('#docCheckNote');
+    if (note) {
+      const n = st.rows.length;
+      note.textContent = n
+        ? '항목을 누르면 ⬜ 미첨부 → ✅ 준비됨 → ➖ 해당없음 순서로 바뀝니다. 첨부한 파일 이름에 서류명이 들어 있으면 자동으로 체크됩니다.'
+        : '3단계에서 청구 유형을 고르면 필요한 서류가 여기에 맞춰집니다.';
+    }
+  }
+
+  function cycleDocState(key) {
+    const cur = docStateOf(key);
+    const next = cur === 'none' ? 'ready' : (cur === 'ready' ? 'na' : 'none');
+    state.docCheck.manual = state.docCheck.manual || {};
+    state.docCheck.manual[key] = next;
+    renderDocCheck();
+  }
+
+  function resetDocCheck() {
+    state.docCheck = { manual: {}, nonBenefit: false, amount: '' };
+    const amt = $('#docAmount');
+    if (amt) amt.value = '';
+    const nb = $('#docNonBenefit');
+    if (nb) nb.checked = false;
+  }
+
   /* ---------------- 첨부 ---------------- */
   function addFiles(files) {
     const added = [];
@@ -2820,6 +3160,16 @@
       }
       state.attachments.push(a);
       if (!isPdf) added.push(a);
+    });
+    // 새로 붙인 파일 이름에 서류명이 있으면, 앞서 직접 골라 두었던 상태보다 첨부를 우선한다
+    state.docCheck.manual = state.docCheck.manual || {};
+    Array.from(files).forEach((f) => {
+      const name = String(f.name || '');
+      Object.keys(DOC_KEYWORDS).forEach((k) => {
+        if (!name || !DOC_KEYWORDS[k].test(name)) return;
+        if (k === 'receipt' && /세부|상세\s*내역/.test(name) && !/영수증|계산서/.test(name)) return;
+        delete state.docCheck.manual[k];
+      });
     });
     renderAttachments();
     // 사진은 한 장씩 순서대로 가장자리 조정 화면을 띄운다(PDF는 바로 첨부)
@@ -2883,6 +3233,7 @@
         if (holder) holder.replaceWith(img);
       }
     });
+    renderDocCheck();
   }
 
   /* ---------------- PDF 생성 ---------------- */
@@ -3725,6 +4076,13 @@
         ? (state.consent.all ? '보험사별 동의함 체크' : '체크하지 않음')
         : consentMarkText(markCount)],
       ['첨부', state.attachments.length ? state.attachments.length + '건' : '없음'],
+      ['서류 체크', (function () {
+        const st = docCheckStatus();
+        if (!st.req.length) return '해당 없음';
+        return st.missing.length
+          ? '필수 ' + st.req.length + '건 중 ' + st.missing.length + '건 미첨부'
+          : '필수 ' + st.req.length + '건 모두 준비';
+      })()],
       ['출력 구성', multi
         ? '보험사별 청구서 ' + tpls.length + '부' + (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')
         : (t && t.keepPages ? t.keepPages.length + '페이지' : '—') +
@@ -3843,6 +4201,7 @@
     if (state.step === 6) renderSummary();
     if (state.step === 2) { renderCustomers(); renderContractorUI(); ensureSheetCustomersLoaded(); }
     if (state.step === 1) renderInsurers();
+    if (state.step === 5) renderDocCheck();
     if (state.step === 4) {
       renderPartyLine();
       pad.resize();
@@ -4106,6 +4465,38 @@
       addFiles(e.target.files);
       e.target.value = '';
     });
+
+    // 필요 서류 체크리스트 — 항목 터치로 상태 전환, 금액·비급여 입력에 따라 기준이 바뀐다
+    const docList = $('#docCheckList');
+    if (docList) {
+      docList.addEventListener('click', (ev) => {
+        const row = ev.target.closest('[data-doc]');
+        if (!row) return;
+        cycleDocState(row.dataset.doc);
+      });
+    }
+    const docAmt = $('#docAmount');
+    if (docAmt) {
+      docAmt.addEventListener('input', () => {
+        state.docCheck.amount = digitsOnly(docAmt.value);
+        renderDocCheck();
+        if (state.step === 6) renderSummary();
+      });
+      docAmt.addEventListener('blur', () => {
+        const n = docAmount();
+        docAmt.value = n ? wonText(n) : '';
+        state.docCheck.amount = n ? String(n) : '';
+        renderDocCheck();
+      });
+    }
+    const docNb = $('#docNonBenefit');
+    if (docNb) {
+      docNb.addEventListener('change', () => {
+        state.docCheck.nonBenefit = !!docNb.checked;
+        renderDocCheck();
+        if (state.step === 6) renderSummary();
+      });
+    }
 
     $('#btnGenerate').addEventListener('click', generate);
     $('#btnDrive').addEventListener('click', saveCurrentClaim);
