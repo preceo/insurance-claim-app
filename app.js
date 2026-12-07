@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.7.1)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.10.1)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -13,6 +13,7 @@
    - v1.8.3: 청구이력 개별 삭제(🗑) · 이 기기 기록 비우기
    - v1.9.0: 청구이력 진행상태 대시보드(이번 달·상태별 건수 칩) · 통합 검색 · 카드별 상태 변경·진행 메모
    - v1.10.0: 고객 가족 대표(familyHead) 입력·배지·검색 · 동명이인 확인(생년·성별 태그, ⚠️ 동명이인 배지, 중복 등록 확인창, 주소 요약)
+   - v1.10.1: 고객 등록·수정 때 구글 시트 고객정보 탭에 즉시 반영(POST action=saveCustomer) · 실패해도 이 기기 저장은 유지하고 안내
    ============================================================ */
 (function () {
   'use strict';
@@ -24,7 +25,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.10.0';
+  const APP_VERSION = '1.10.1';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -2291,10 +2292,73 @@
     if (idx >= 0) state.customers[idx] = Object.assign({}, state.customers[idx], payload);
     else state.customers.unshift(payload);
 
+    // v1.10.1 — 구글 시트가 연결돼 있으면 고객정보 탭에도 바로 반영한다
+    const sheetPayload = sheetConnected() ? {
+      action: 'saveCustomer',
+      name: payload.name,
+      rrn: isUnlocked() ? (rrn || digitsOnly(rrnOf(editing))) : '',
+      phone: payload.phone,
+      address: payload.address,
+      job: [payload.dept, payload.job].filter(Boolean).join(' / '),
+      bank: payload.bank,
+      account: payload.account,
+      memo: (editing && editing.memo) || '',
+      familyHead: payload.familyHead
+    } : null;
+
     store.saveCustomers();
     $('#customerModal').classList.add('hidden');
     renderCustomers();
-    toast(editing ? '수정했습니다.' : '고객을 등록했습니다.');
+
+    if (!sheetPayload) {
+      toast(editing ? '수정했습니다.' : '고객을 등록했습니다.');
+      return;
+    }
+
+    const doneMsg = (editing ? '수정' : '등록') + '하고 구글 시트에도 반영했습니다.';
+    toast('☁️ 구글 시트에 저장하는 중…', 8000);
+    try {
+      const res = await api.post(sheetPayload);
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+      updateSheetCustomerCache(sheetPayload);
+      const created = res.customer && res.customer.status === 'created';
+      toast(doneMsg + (created ? ' (고객정보 새로 추가)' : ' (고객정보 갱신)'), 3200);
+    } catch (e) {
+      // 로컬 저장은 이미 끝났으니 되돌리지 않고, 시트 반영 실패만 알린다
+      toast('이 기기에는 ' + (editing ? '수정' : '등록') + '했습니다. 구글 시트 반영은 실패했습니다 — ' +
+            (e && e.message ? e.message : e), 4200);
+    }
+  }
+
+  /* 고객 등록·수정 뒤 state.sheet.customers 캐시도 같은 내용으로 맞춘다 (v1.10.1).
+     이미 시트 목록을 불러온 적이 있을 때만 손댄다 — 불러오기 전에 한 줄만 끼워 넣으면
+     목록이 불완전한 채로 굳어 버린다. */
+  function updateSheetCustomerCache(sent) {
+    if (!state.sheet.loadedAt || !Array.isArray(state.sheet.customers)) return;
+    const key = nameKey(sent.name);
+    const rrnD = digitsOnly(sent.rrn || '');
+    const phD = digitsOnly(sent.phone || '');
+    const same = (c) => nameKey(c.name) === key && (
+      (rrnD && digitsOnly(c.rrn) === rrnD) || (!rrnD && phD && digitsOnly(c.phone) === phD)
+    );
+    let hit = state.sheet.customers.find(same) || null;
+    if (!hit && phD) {
+      hit = state.sheet.customers.find((c) => nameKey(c.name) === key && digitsOnly(c.phone) === phD) || null;
+    }
+    const rec = {
+      name: sent.name,
+      rrn: sent.rrn || '',
+      phone: sent.phone || '',
+      familyHead: sent.familyHead || '',
+      address: sent.address || '',
+      job: sent.job || '',
+      bank: sent.bank || '',
+      account: sent.account || '',
+      memo: sent.memo || (hit ? hit.memo : ''),
+      updatedAt: new Date().toISOString()
+    };
+    if (hit) Object.assign(hit, rec);
+    else state.sheet.customers.push(rec);
   }
 
   async function deleteCustomer() {
