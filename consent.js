@@ -1,8 +1,18 @@
 /* ============================================================
-   가설동 동의서 — 화면 로직 (v2.2.3)
+   가설동 동의서 — 화면 로직 (v2.2.4)
    KB손보 · 메리츠 · 삼성화재 · DB손보 4개사. 체크·날짜·성명·서명을 넣어
    완성 PDF를 만들고 모바일팩스로 넘긴다.
    실제 PDF 그리기는 consent-core.js 가 맡는다(로컬 테스트와 같은 코드).
+
+   v2.2.4
+   · 팀원용 웹(깃허브 페이지 + Apps Script) 버전의 공유(모바일팩스) 수정.
+     누르면 공유 창이 안 열리고 파일만 저장되거나 화면이 닫히면서 '발송완료'로
+     넘어가던 문제. ① 미리 만들어 둔 완성본(state.blob)이 있으면 await 없이 그
+     자리에서 navigator.share 를 부른다(누른 손짓이 살아 있어야 공유 창이 열린다).
+     ② 발송 완료 표시는 공유 창이 실제로 열렸다가 성공(resolve)했을 때만 한다.
+     취소(AbortError)는 토스트만, 차단·미지원이면 PDF를 저장하고 안내 패널
+     (#sendPanel)에서 '📤 공유 창 다시 열기 / ✓ 발송 완료로 표시 / ← 목록으로'를
+     고르게 한다. 2026-12-08.
 
    v2.2.3
    · 팀원 배포용 — Apps Script 주소(?apps=)로 붙는 모드에서도 목록 응답의
@@ -107,6 +117,7 @@
   var fontBytesCache = null;
   var previewUrl = null;
   var shareUrl = null;
+  var lastSavedKey = '';   /* 이미 기기에 저장해 둔 완성본(stateKey) — 두 번 저장하지 않는다 */
   var prebuildTimer = null;
   var askCb = null;
   var confirmCb = null;
@@ -671,6 +682,8 @@
     $('#inFax').value = state.fax;
     updateFaxShow();
     show($('#shareAnchor'), false);
+    hideSendPanel();
+    lastSavedKey = '';
     show($('#previewBox'), false);
     show($('#previewHint'), false);
     /* 서명 패드는 새 서류를 열 때마다 비운다(다른 사람 서류에 앞사람 서명이 남지 않게) */
@@ -832,6 +845,8 @@
   function clearFile() {
     state.srcBytes = null; state.fileName = ''; state.blob = null; state.blobKey = ''; state.fileId = '';
     state.sections = []; state.printedDate = '';
+    hideSendPanel();
+    lastSavedKey = '';
     renderPeople();
     if ($('#dateBox')) show($('#dateBox'), true);
     if ($('#dateNote')) show($('#dateNote'), false);
@@ -983,55 +998,203 @@
     }
   }
 
+  /* ---------------- 공유(모바일팩스) ----------------
+     웹(깃허브 페이지 + Apps Script) 버전은 미니앱과 달리 <a download> 로 공유 시트를
+     열 수 없다(브라우저마다 다르게 동작). 그래서 navigator.share 를 쓴다.
+     지켜야 할 두 가지:
+       · 누른 그 순간(클릭 제스처)에 바로 navigator.share 를 불러야 한다.
+         PDF 를 그제서야 만들면(await) 제스처가 만료돼 NotAllowedError 가 난다
+         — 그래서 미리 만들어 둔 state.blob 을 그대로 쓴다.
+       · '발송 완료' 표시는 공유 창이 실제로 성공(resolve)했을 때만 한다.
+         취소(AbortError)는 토스트만, 차단·미지원이면 PDF를 저장하고 안내 패널에서
+         고르게 한다(자동으로 완료 처리하거나 화면을 닫지 않는다). */
+  function isInAppBrowser() {
+    var ua = navigator.userAgent || '';
+    return /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line/i.test(ua);
+  }
+  function makePdfFile(blob) {
+    try { return new File([blob], pdfFileName(), { type: 'application/pdf' }); }
+    catch (e) { return null; }
+  }
+  function canNativeShare(file) {
+    try {
+      if (!navigator.share) return false;
+      if (navigator.canShare) return !!navigator.canShare({ files: [file] });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* 지금 이 순간에 navigator.share 를 부른다(제스처 유지). 불렀으면 true.
+     성공/취소/차단은 아래 onShareDone·onShareFailed 가 이어서 처리한다. */
+  function startNativeShare(blob, opts) {
+    opts = opts || {};
+    if (!blob) return false;
+    var file = makePdfFile(blob);
+    if (!file || !canNativeShare(file)) return false;
+    var p;
+    try {
+      p = navigator.share({ files: [file], title: pdfFileName() });
+    } catch (e) {          // 구형 브라우저는 던진다 — 저장 안내로 넘긴다
+      onShareFailed(e, blob, opts);
+      return true;
+    }
+    /* 공유 시트를 여는 데 성공했으므로, 이 자리에서 팩스번호를 복사해 둔다
+       (아직 손짓이 살아 있다. 실패해도 상관없다 — 화면에 번호가 있다) */
+    copyFaxQuiet();
+    busy(true);
+    Promise.resolve(p).then(function () {
+      busy(false);
+      onShareDone();
+    }, function (e) {
+      busy(false);
+      onShareFailed(e, blob, opts);
+    });
+    return true;
+  }
+
+  function copyFaxQuiet() {
+    var fax = (state.fax || '').trim();
+    if (!fax) return;
+    try { copyText(fax); } catch (e) { }
+  }
+
+  /* 공유 창이 실제로 넘어갔다(resolve) — 이때만 발송 완료 */
+  function onShareDone() {
+    hideSendPanel();
+    markCurrentSent('공유 창으로 PDF를 넘겼습니다 — 목록에서 숨겼습니다.');
+    setTimeout(clearFile, 900);
+  }
+
+  /* 공유가 취소됐거나 막혔다 */
+  function onShareFailed(e, blob, opts) {
+    var name = (e && e.name) || '';
+    if (name === 'AbortError') {
+      /* 사용자가 공유 창을 닫고 취소 — 저장도, 발송완료도, 화면 닫기도 없다 */
+      toast('공유를 취소했습니다. 다시 보내려면 📠 공유(모바일팩스)를 눌러 주세요.', 3600);
+      return;
+    }
+    /* NotAllowedError(손짓 만료·브라우저 차단)·TypeError 등 → 기기에 저장하고 안내 */
+    if (!opts.downloaded) saveOnce(blob);
+    showSendPanel('blocked');
+  }
+
+  /* 이 완성본을 아직 저장하지 않았을 때만 저장한다 */
+  function saveOnce(blob) {
+    var key = stateKey();
+    if (lastSavedKey === key) return;
+    downloadBlob(blob);
+    lastSavedKey = key;
+  }
+
+  /* 공유를 못 여는 브라우저 — 저장 + 안내 패널(발송완료 표시는 사용자가 누를 때만) */
+  async function saveAndGuide(blob) {
+    var fax = (state.fax || '').trim();
+    var copied = false;
+    if (fax) { try { copied = !!(await copyText(fax)); } catch (e) { copied = false; } }
+    saveOnce(blob);
+    showSendPanel('noapp', { copied: copied });
+  }
+
+  /* 보내기 결과 안내 패널 */
+  function showSendPanel(kind, opts) {
+    opts = opts || {};
+    var el = $('#sendPanel');
+    if (!el) return;
+    var fax = (state.fax || '').trim() || DEFAULT_FAX;
+    var fname = escapeHtml(pdfFileName());
+    if ($('#sendPanelFax')) $('#sendPanelFax').textContent = fax;
+    if ($('#sendPanelTitle')) {
+      $('#sendPanelTitle').textContent = kind === 'blocked'
+        ? '공유 창이 막혔습니다 — PDF는 기기에 저장했습니다'
+        : 'PDF를 이 기기에 저장했습니다';
+    }
+    if ($('#sendPanelBody')) {
+      $('#sendPanelBody').innerHTML =
+        (kind === 'blocked'
+          ? '브라우저가 공유 창을 막았습니다. 완성본은 <b>이 기기에 저장</b>해 두었습니다.<br>'
+          : '이 브라우저에서는 공유 창을 바로 열 수 없습니다. 완성본은 <b>이 기기에 저장</b>해 두었습니다.<br>') +
+        '모바일팩스 앱에서 방금 저장한 파일(<b>' + fname + '</b>)을 골라 보내세요. ' +
+        '수신번호는 ' + (opts.copied
+          ? '<b>복사해 두었습니다</b> — 번호칸에 붙여넣기.'
+          : '아래 번호를 눌러 <b>복사</b>하거나 직접 입력하세요.');
+    }
+    var iab = $('#sendPanelIab');
+    if (iab) {
+      var inApp = isInAppBrowser();
+      show(iab, inApp);
+      if (inApp) {
+        iab.innerHTML = '카톡·네이버 등 <b>앱 안 브라우저</b>에서는 공유가 막힐 수 있습니다. ' +
+          '오른쪽 위/아래 메뉴에서 <b>다른 브라우저(Chrome·Safari)로 열기</b>를 눌러 다시 시도해 주세요.';
+      }
+    }
+    show(el, true);
+    try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { }
+  }
+  function hideSendPanel() {
+    var el = $('#sendPanel');
+    if (el) show(el, false);
+  }
+
+  /* 안내 패널의 '📤 공유 창 다시 열기' — 이번엔 손짓이 살아 있는 채로 부른다 */
+  async function reShareFromPanel() {
+    var blob = (state.blob && state.blobKey === stateKey()) ? state.blob : null;
+    if (!blob) {
+      busy(true);
+      var err = null;
+      try { blob = await buildBlob(); setShareAnchor(blob); }
+      catch (e) { err = e; }
+      busy(false);
+      if (err) { toast(err && err.message ? err.message : 'PDF를 만들지 못했습니다.', 3600); return; }
+    }
+    if (startNativeShare(blob, { downloaded: true })) return;
+    toast('이 브라우저에서는 공유 창을 열 수 없습니다 — 저장한 PDF를 모바일팩스에서 골라 주세요.', 4200);
+  }
+
   /* 공유: 완성 PDF 를 폰 공유 시트로 + 팩스번호 안내 */
   async function share() {
     if (!state.srcBytes) { toast('동의서 PDF를 먼저 불러오세요.'); return; }
 
-    /* 이미 만들어 둔 완성본이 있으면 누른 그 순간에 바로 공유 시트를 연다 */
-    if (state.mode === 'mini' && state.blob && state.blobKey === stateKey()) {
-      openShareSheet(state.blob);
-      await faxNoteAndMark();
+    /* -------- 미니앱: 지금처럼 <a download> 로 공유 시트를 연다 -------- */
+    if (state.mode === 'mini') {
+      /* 이미 만들어 둔 완성본이 있으면 누른 그 순간에 바로 공유 시트를 연다 */
+      if (state.blob && state.blobKey === stateKey()) {
+        openShareSheet(state.blob);
+        await faxNoteAndMark();
+        return;
+      }
+      busy(true);
+      try {
+        var mb = await buildBlob();
+        setShareAnchor(mb);
+        /* PDF를 그제서야 만드느라 누른 손짓이 끊겨 자동 클릭이 막힐 수 있어,
+           폴백 버튼을 함께 드러내고 화면을 잠시 그대로 둔다. */
+        var opened = openShareSheet(mb, { fallback: true });
+        await faxNoteAndMark();
+        setTimeout(clearFile, opened ? 1200 : 15000);
+      } catch (err) {
+        toast(err && err.message ? err.message : 'PDF를 만들지 못했습니다.', 3600);
+      } finally { busy(false); }
       return;
     }
 
+    /* -------- 웹(깃허브 페이지 + Apps Script): navigator.share -------- */
+    /* 1) 미리 만들어 둔 완성본이 있으면 await 없이 그 자리에서 공유 창을 연다 */
+    if (state.blob && state.blobKey === stateKey()) {
+      if (startNativeShare(state.blob)) return;
+      await saveAndGuide(state.blob);
+      return;
+    }
+
+    /* 2) 아직 없으면 만들어서 시도 — 이때는 손짓이 끊겨 막힐 수 있으니,
+          막히면 안내 패널의 '📤 공유 창 다시 열기'로 한 번 더 누르게 한다 */
     busy(true);
-    try {
-      var blob = await buildBlob();
-      setShareAnchor(blob);
-
-      if (state.mode === 'mini') {
-        /* 미니앱: navigator.share 가 막혀 있어도 <a download>+blob 이 공유 시트를 연다.
-           이 경로는 PDF를 그제서야 만드느라 누른 손짓이 끊겨 자동 클릭이 막힐 수 있어,
-           폴백 버튼을 함께 드러내고 화면을 잠시 그대로 둔다. */
-        var opened = openShareSheet(blob, { fallback: true });
-        await faxNoteAndMark();
-        setTimeout(clearFile, opened ? 1200 : 15000);
-        return;
-      }
-
-      var fax = (state.fax || '').trim();
-      var copied = fax ? await copyText(fax) : false;
-      if (fax) {
-        toast(copied
-          ? '팩스번호 ' + fax + ' 복사됨 — 모바일팩스에 붙여넣기'
-          : '팩스번호 ' + fax + ' — 모바일팩스 번호칸에 직접 입력하세요', 3600);
-      }
-
-      var file = new File([blob], pdfFileName(), { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file], title: pdfFileName() });
-          markCurrentSent('발송 완료로 표시했습니다 — 목록에서 숨겼습니다.');
-          setTimeout(clearFile, 900);
-          return;
-        } catch (e) { /* 사용자가 취소했거나 공유 실패 → 저장으로 폴백 */ }
-      }
-      downloadBlob(blob);
-      markCurrentSent('PDF를 저장했습니다. 목록에서 발송 완료로 표시했습니다.');
-      setTimeout(clearFile, 1200);
-    } catch (err) {
-      toast(err && err.message ? err.message : 'PDF를 만들지 못했습니다.', 3600);
-    } finally { busy(false); }
+    var blob = null, err2 = null;
+    try { blob = await buildBlob(); setShareAnchor(blob); }
+    catch (e) { err2 = e; }
+    busy(false);
+    if (err2) { toast(err2 && err2.message ? err2.message : 'PDF를 만들지 못했습니다.', 3600); return; }
+    if (startNativeShare(blob)) return;
+    await saveAndGuide(blob);
   }
 
   async function faxNoteAndMark() {
@@ -1750,6 +1913,21 @@
     });
 
     $('#btnShare').addEventListener('click', share);
+    /* 보내기 결과 안내 패널 — 공유가 막혔을 때만 쓰는 버튼들 */
+    if ($('#btnReShare')) $('#btnReShare').addEventListener('click', reShareFromPanel);
+    if ($('#btnMarkSent')) $('#btnMarkSent').addEventListener('click', function () {
+      markCurrentSent('발송 완료로 표시했습니다 — 목록에서 숨겼습니다.');
+      hideSendPanel();
+      setTimeout(clearFile, 700);
+    });
+    if ($('#btnSendPanelBack')) $('#btnSendPanelBack').addEventListener('click', function () {
+      hideSendPanel();
+      clearFile();
+    });
+    if ($('#btnSendPanelFax')) $('#btnSendPanelFax').addEventListener('click', async function () {
+      var ok = await copyText((state.fax || '').trim() || DEFAULT_FAX);
+      toast(ok ? '팩스번호를 복사했습니다.' : '번호를 길게 눌러 복사해 주세요.', 3000);
+    });
     $('#btnMake').addEventListener('click', function () {
       makeAndThen(function (blob) { downloadBlob(blob); toast('완성본을 저장했습니다.', 2600); });
     });

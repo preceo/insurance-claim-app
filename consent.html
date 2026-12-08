@@ -259,6 +259,25 @@
     color:#8a3320;font-size:12.5px;line-height:1.5
   }
   .notice b{font-weight:800}
+  /* 보내기 결과 안내 — 공유 창이 막혔을 때만 뜨는 패널 */
+  .sendpanel{
+    margin-top:14px;padding:14px;border-radius:14px;background:#f8fafd;border:1.5px solid #cfdcee
+  }
+  .sendpanel .hd{font-size:14.5px;font-weight:800;letter-spacing:-.2px;color:var(--navy)}
+  .sendpanel .bd{margin:6px 0 0;font-size:12.5px;line-height:1.55;color:#3c4b5e}
+  .sendpanel .bd b{color:var(--ink)}
+  .sendpanel .faxrow{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;
+    background:#fff7f1;border:1px solid #ffd9c0;border-radius:12px;padding:10px 12px
+  }
+  .sendpanel .faxrow .n{font-size:17px;font-weight:800;letter-spacing:.3px;color:#b4520d;user-select:text;-webkit-user-select:text}
+  .sendpanel .faxrow small{display:block;font-size:11px;color:#a2683f}
+  .sendpanel .iab{
+    margin-top:10px;padding:10px 12px;border-radius:11px;background:#fff6f3;border:1px solid #f6d5c9;
+    color:#8a3320;font-size:12.5px;line-height:1.5
+  }
+  .sendpanel .acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .sendpanel .acts .btn{flex:1 1 140px;width:auto}
   .empty{color:var(--sub);font-size:12.5px;text-align:center;padding:14px 0}
   .badge{display:inline-block;padding:2px 7px;border-radius:99px;background:#eaf1fb;color:#2a5a92;font-size:11px;font-weight:700;margin-left:6px;vertical-align:1px}
   .ver{font-size:11px;color:#93a1b4;text-align:center;padding:6px 0 2px}
@@ -416,9 +435,25 @@
 
     <!-- 공유 시트용 앵커: 완성본이 준비되면 href 에 blob 이 걸린다 -->
     <a id="shareAnchor" class="btn primary hidden" download style="margin-top:12px">📠 모바일팩스로 보내기 (공유 창 열기)</a>
+
+    <!-- 보내기 결과 안내 — 공유 창이 막혔을 때만 뜬다(자동 발송완료 처리하지 않음) -->
+    <div id="sendPanel" class="sendpanel hidden">
+      <div class="hd" id="sendPanelTitle">PDF를 이 기기에 저장했습니다</div>
+      <p class="bd" id="sendPanelBody">모바일팩스 앱에서 방금 저장한 파일을 골라 보내세요.</p>
+      <div class="faxrow">
+        <div><small>모바일팩스 수신번호</small><div class="n" id="sendPanelFax">0505-136-4945</div></div>
+        <button class="btn sm line" id="btnSendPanelFax">복사</button>
+      </div>
+      <div class="iab hidden" id="sendPanelIab"></div>
+      <div class="acts">
+        <button class="btn primary" id="btnReShare">📤 공유 창 다시 열기</button>
+        <button class="btn line" id="btnMarkSent">✓ 발송 완료로 표시</button>
+        <button class="btn ghost" id="btnSendPanelBack">← 목록으로</button>
+      </div>
+    </div>
   </section>
 
-  <div class="ver" id="verLine">가설동 동의서 v2.2.3 · KB손보 · 메리츠 · 삼성화재 · DB손보</div>
+  <div class="ver" id="verLine">가설동 동의서 v2.2.4 · KB손보 · 메리츠 · 삼성화재 · DB손보</div>
 </main>
 
 <div class="bottombar hidden" id="bottomBar">
@@ -509,7 +544,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/pdf.min.js"></script>
-<script src="consent-core.js?v=2.2.3"></script>
-<script src="consent.js?v=2.2.3"></script>
+<script src="consent-core.js?v=2.2.4"></script>
+<script src="consent.js?v=2.2.4"></script>
 </body>
 </html>
