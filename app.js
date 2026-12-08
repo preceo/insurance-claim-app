@@ -24,6 +24,7 @@
    - v1.12.3: 보상안내 받으실 분 — 계약자·피보험자를 고르면 성명·연락처가 자동으로 채워지고
               직접 고칠 수 있는 칸을 넣음(기타는 직접 입력). 삼성화재 1p 보상관련 안내처의
               보험금 수령인 성명·휴대폰과 안내방법(기본 문자메시지) V 를 기재
+   - v1.12.4: 삼성화재 청구 팩스번호 변경 0505-161-1166 → 0505-162-0872 (templates/forms.json)
    ============================================================ */
 (function () {
   'use strict';
@@ -35,7 +36,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.3';
+  const APP_VERSION = '1.12.4';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
