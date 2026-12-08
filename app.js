@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.5)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.6)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -27,6 +27,8 @@
    - v1.12.4: 삼성화재 청구 팩스번호 변경 0505-161-1166 → 0505-162-0872 (templates/forms.json)
    - v1.12.5: 시트 평문 복원(일괄 복호화) — 암호화데이터를 지금 마스터 비밀번호로 풀어
               시트에 평문 원문을 되돌리고 암호화데이터·식별해시 열을 비운다 (Apps Script 재배포 불필요)
+   - v1.12.6: 청구서 PDF 전화번호를 하이픈으로 구분(010-1234-5678·02-123-4567·0505-123-4567).
+              한 칸에 번호 전체를 찍는 양식에만 적용하고, 칸이 나뉘었거나 '-'가 인쇄된 양식은 그대로 둔다
    ============================================================ */
 (function () {
   'use strict';
@@ -38,7 +40,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.5';
+  const APP_VERSION = '1.12.6';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -168,6 +170,35 @@
     const d = digitsOnly(rrn);
     if (d.length !== 13) return d;
     return d.slice(0, 6) + '-' + d.slice(6);
+  }
+  /* 전화번호를 한국 표준 하이픈 형식으로 (v1.12.6) — 청구서 PDF의 한 칸짜리 연락처 칸에 쓴다
+     010-1234-5678 · 02-123-4567 · 02-1234-5678 · 031-123-4567 · 031-1234-5678 · 0505-123-4567 · 1588-1234
+     이미 '-'로 구분된 번호나 규칙을 모르는 길이는 손대지 않는다(중복 하이픈·엉뚱한 끊김 방지) */
+  function formatPhoneKR(v) {
+    const raw = String(v == null ? '' : v).trim();
+    if (!raw) return '';
+    if (raw.indexOf('-') >= 0) return raw;                      // 이미 구분된 번호는 그대로
+    if (/[^0-9\s.()]/.test(raw)) return raw;                    // 숫자·공백·괄호·점 외 글자가 섞이면 그대로
+    const d = digitsOnly(raw);
+    if (!d) return raw;
+    if (d.length === 8) return d.slice(0, 4) + '-' + d.slice(4);            // 1588-1234
+    if (d.length === 9) {
+      if (d.slice(0, 2) === '02') return '02-' + d.slice(2, 5) + '-' + d.slice(5);   // 02-123-4567
+      return raw;
+    }
+    if (d.length === 10) {
+      if (d.slice(0, 2) === '02') return '02-' + d.slice(2, 6) + '-' + d.slice(6);   // 02-1234-5678
+      return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);      // 031-123-4567
+    }
+    if (d.length === 11) {
+      if (d.slice(0, 4) === '0505' || d.slice(0, 4) === '0502' || d.slice(0, 4) === '0503'
+        || d.slice(0, 4) === '0504' || d.slice(0, 4) === '0506' || d.slice(0, 4) === '0507') {
+        return d.slice(0, 4) + '-' + d.slice(4, 7) + '-' + d.slice(7);    // 0505-123-4567
+      }
+      return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);      // 010-1234-5678
+    }
+    if (d.length === 12) return d.slice(0, 4) + '-' + d.slice(4, 8) + '-' + d.slice(8);   // 0505-1234-5678
+    return raw;
   }
   function safeFile(name) {
     return (name || 'claim').replace(/[\\/:*?"<>|\s]+/g, '_');
@@ -3923,8 +3954,8 @@
       rrn: rrnText,
       insuredName: cust.name,
       insuredRrn: rrnText,
-      insuredPhone: cust.phone || '',
-      phone: cust.phone || '',
+      insuredPhone: formatPhoneKR(cust.phone),
+      phone: formatPhoneKR(cust.phone),
       email: cust.email || '',
       company: $('#fCompany').value.trim(),
       dept: $('#fDept').value.trim(),
@@ -3934,9 +3965,9 @@
       contractorRrn: cRrnText,
       contractorRelation: cRelation,
       contactName: recName,
-      contactPhone: recPhoneForLabel,
-      signerPhone: signerPhone,
-      recipientPhone: recPhoneForLabel,
+      contactPhone: formatPhoneKR(recPhoneForLabel),
+      signerPhone: formatPhoneKR(signerPhone),
+      recipientPhone: formatPhoneKR(recPhoneForLabel),
       recipientName: recName,
       recipientRelation: otherRecipient ? ($('#fRecipientRelation').value || '').trim() : '',
       diagnosis: incident.diagnosis,
@@ -4020,7 +4051,7 @@
         const centers = f.centers || [];
         if (!src) continue;
         if (f.from === 'phone' && src.length !== centers.length) {
-          const fallback = cust.phone || '';
+          const fallback = formatPhoneKR(cust.phone);
           const sz = fitSize(font, fallback, f.size, f.fallbackMaxWidth);
           page.drawText(fallback, { x: f.fallbackX || f.x || 0, y: baseY, size: sz, font, color: ink });
           continue;
@@ -4039,10 +4070,12 @@
           : (from === 'beneficiaryRrn' ? (sameParty ? rrn : cRrnDigits) : rrn);
         const src = isRrn ? (segRrn.slice(0, 6) + '-' + segRrn.slice(6))
           : (from === 'phone' ? (cust.phone || '') : String($('#fAccount').value || ''));
+        // 전화번호는 하이픈 형식으로 끊어 인쇄된 '-' 자리에 맞춘다 (v1.12.6)
+        const srcText = (!isRrn && from === 'phone') ? formatPhoneKR(src) : src;
         const spans = f.spans || [];
         const groups = (isRrn && segRrn.length === 13)
           ? [segRrn.slice(0, 6), segRrn.slice(6)]
-          : String(src).split(/\D+/).filter(Boolean);
+          : String(srcText).split(/\D+/).filter(Boolean);
         if (groups.length === spans.length) {
           groups.forEach((g, i) => {
             const [sx, ex] = spans[i];
@@ -4050,8 +4083,9 @@
             page.drawText(g, { x: (sx + ex) / 2 - font.widthOfTextAtSize(g, sz) / 2, y: baseY, size: sz, font, color: ink });
           });
         } else {
-          const sz = fitSize(font, src, f.size, spans.length ? spans[spans.length - 1][1] - spans[0][0] - 2 : f.maxWidth);
-          page.drawText(src, { x: spans.length ? spans[0][0] + 1 : (f.x || 0), y: baseY, size: sz, font, color: ink });
+          const fb = srcText;
+          const sz = fitSize(font, fb, f.size, spans.length ? spans[spans.length - 1][1] - spans[0][0] - 2 : f.maxWidth);
+          page.drawText(fb, { x: spans.length ? spans[0][0] + 1 : (f.x || 0), y: baseY, size: sz, font, color: ink });
         }
         continue;
       }
@@ -5295,6 +5329,7 @@
   window.__cm = state; // 디버그용
   // 시트 마스킹·암호화 점검용 (테스트·콘솔 확인)
   window.__cmUtil = {
+    formatPhoneKR: formatPhoneKR,
     maskRrnText: maskRrnText, maskPhoneText: maskPhoneText, maskAddressText: maskAddressText,
     maskAccountText: maskAccountText, sheetKeyHash: sheetKeyHash, encSheetData: encSheetData,
     decSheetData: decSheetData, sheetRowIsPlain: sheetRowIsPlain, historyRowIsPlain: historyRowIsPlain,
