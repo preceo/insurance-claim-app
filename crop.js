@@ -9,6 +9,8 @@
               자동 감지한 사각형을 종이 안쪽으로 당겨 검은 띠 제거
    - v1.12.1: 팩스 화질 — 해상도 상한 1800→2600px, 잉크 곡선을 '획 굵기 보존'
               (94.5%→62% 선형 + 50% 지점 고정 S자 강조)으로 교체, 흑백 컷 88%→78%
+   - v1.12.2: 보정 결과를 JPEG(0.95) 대신 무손실 PNG 로 저장 — 팩스가 1비트로 바꿀 때
+              JPEG 블록 잡음이 글자 주변 점으로 뭉개지지 않는다(색이 거의 없으면 회색조 1채널)
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -926,6 +928,78 @@
   }
 
   /* ---------------- 적용 ---------------- */
+  /* ---------------- 무손실 PNG (보정 결과 저장용) ----------------
+     v1.12.2 — JPEG 0.95 는 눈으로는 깨끗해도 팩스가 1비트로 끊을 때 8x8 블록 잡음이
+     글자 주변의 잔점·계단으로 드러난다. 보정을 마친 화소는 이미 '종이 순백 + 잉크'로
+     정리돼 있어 PNG 로 담으면 손실이 0 이고 용량도 작다.
+     색이 거의 없는 문서(도장·형광펜이 없을 때)는 **회색조 1채널**로 담아 PDF 안에서도 1/3 크기. */
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function pngChunk(type, data) {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  }
+
+  // 캔버스 화소 → PNG Blob (압축은 브라우저 CompressionStream, 없으면 null 을 돌려준다)
+  async function docPngBlob(cv, imgData) {
+    if (typeof CompressionStream !== 'function') return null;
+    const W = cv.width, H = cv.height, src = imgData.data;
+    // 색이 있는 화소 비율 — 도장·형광펜이 있으면 컬러, 없으면 회색조
+    const step = Math.max(1, Math.floor((W * H) / 80000));
+    let colored = 0, seen = 0;
+    for (let i = 0, p = 0; i < W * H; i += step, p += step * 4) {
+      const mx = Math.max(src[p], src[p + 1], src[p + 2]);
+      const mn = Math.min(src[p], src[p + 1], src[p + 2]);
+      if (mx - mn > 14) colored++;
+      seen++;
+    }
+    const gray = colored <= seen * 0.01;
+    const bpp = gray ? 1 : 3;
+    const stride = W * bpp + 1;
+    const raw = new Uint8Array(stride * H);
+    for (let y = 0; y < H; y++) {
+      let o = y * stride;
+      raw[o++] = 0;                       // 필터 없음 — 팩스용 도안은 deflate 만으로 충분히 줄어든다
+      for (let x = 0, p = y * W * 4; x < W; x++, p += 4) {
+        if (gray) {
+          raw[o++] = (src[p] * 0.299 + src[p + 1] * 0.587 + src[p + 2] * 0.114 + 0.5) | 0;
+        } else {
+          raw[o++] = src[p]; raw[o++] = src[p + 1]; raw[o++] = src[p + 2];
+        }
+      }
+    }
+    const piped = new Response(raw).body.pipeThrough(new CompressionStream('deflate'));
+    const idat = new Uint8Array(await new Response(piped).arrayBuffer());
+    const ihdr = new Uint8Array(13);
+    const dv = new DataView(ihdr.buffer);
+    dv.setUint32(0, W); dv.setUint32(4, H);
+    ihdr[8] = 8;                          // 8비트
+    ihdr[9] = gray ? 0 : 2;               // 0=회색조, 2=RGB
+    return new Blob([
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', new Uint8Array(0))
+    ], { type: 'image/png' });
+  }
+
   function applyNow() {
     if (!S.active || S.busy) return;
     const att = S.att;
@@ -943,30 +1017,33 @@
     el.busy.classList.remove('hidden');
     el.btnApply.disabled = true;
 
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
         const src = makeSource(rot);
         const out = warp(src, pts);
+        let png = null;
         if (mode !== 'original') {
           const c = out.getContext('2d', { willReadFrequently: true });
           const id = c.getImageData(0, 0, out.width, out.height);
           enhancePixels(id.data, out.width, out.height, mode);
           c.putImageData(id, 0, 0);
+          try {
+            png = await docPngBlob(out, id);       // 무손실 — 팩스 1비트 변환에서 잡음이 안 생긴다
+          } catch (e) { png = null; }              // 압축 실패·미지원 브라우저는 JPEG 로
         }
-        out.toBlob((blob) => {
-          if (!blob) { finishApply(null, '사진을 저장하지 못했습니다.'); return; }
-          const plain = String(att.origName || att.name || '첨부').replace(/\.[^.]+$/, '');
-          const name = plain + '_보정.jpg';
-          const file = new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
-          if (!att.origFile) att.origFile = att.file;
-          att.file = file;
-          att.name = name;
-          att.size = file.size;
-          att.edited = true;
-          att.crop = { mode: mode, rot: rot };
-          if (att.thumbUrl) { URL.revokeObjectURL(att.thumbUrl); att.thumbUrl = ''; }
-          finishApply(att, null);
-        }, 'image/jpeg', 0.95);
+        const blob = png || await new Promise((r) => out.toBlob(r, 'image/jpeg', 0.95));
+        if (!blob) { finishApply(null, '사진을 저장하지 못했습니다.'); return; }
+        const plain = String(att.origName || att.name || '첨부').replace(/\.[^.]+$/, '');
+        const name = plain + (png ? '_보정.png' : '_보정.jpg');
+        const file = new File([blob], name, { type: png ? 'image/png' : 'image/jpeg', lastModified: Date.now() });
+        if (!att.origFile) att.origFile = att.file;
+        att.file = file;
+        att.name = name;
+        att.size = file.size;
+        att.edited = true;
+        att.crop = { mode: mode, rot: rot };
+        if (att.thumbUrl) { URL.revokeObjectURL(att.thumbUrl); att.thumbUrl = ''; }
+        finishApply(att, null);
       } catch (err) {
         console.error('[crop]', err);
         finishApply(null, '보정 중 문제가 생겼습니다. 사진을 그대로 첨부합니다.');

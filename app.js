@@ -19,6 +19,8 @@
               항목 터치로 미첨부→준비됨→해당없음, 첨부 파일명으로 자동 체크, 빠진 필수 서류 한 줄 경고(차단 없음)
    - v1.12.0: 구글 시트 개인정보 전면 암호화 — 주민번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명을
               마스킹 표시값 + AES-256 암호문(암호화데이터 열)으로만 저장, 예전 평문 행 일괄 암호화 버튼
+   - v1.12.2: 첨부 배치 — 가로로 긴 문서(세부내역서 등)는 90도 돌려 세로 A4를 꽉 채우고,
+              여백을 12pt 로 줄임(모바일팩스에 사진을 직접 보낸 방식과 같게). 보정 결과는 무손실 PNG
    ============================================================ */
 (function () {
   'use strict';
@@ -30,7 +32,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.1';
+  const APP_VERSION = '1.12.2';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -3713,7 +3715,7 @@
     const rrn = digitsOnly(rrnOf(cust));
     if (rrn.length !== 13) throw new Error('주민번호 13자리를 확인할 수 없습니다. 고객 정보를 확인하세요.');
 
-    const { PDFDocument, rgb } = PDFLib;
+    const { PDFDocument, rgb, degrees } = PDFLib;
 
     const tplBytes = await templateBytes(tpl.file);
     const doc = await PDFDocument.load(tplBytes);
@@ -4081,13 +4083,27 @@
           img = await doc.embedJpg(new Uint8Array(await blob.arrayBuffer()));
         }
         const pg = doc.addPage(A4);
-        const margin = 28;
-        const availW = A4[0] - margin * 2, availH = A4[1] - margin * 2 - 18;
-        const sc = Math.min(availW / img.width, availH / img.height);
-        const w = img.width * sc, h = img.height * sc;
-        pg.drawImage(img, { x: (A4[0] - w) / 2, y: (A4[1] - h) / 2 + 6, width: w, height: h });
+        // v1.12.2 — 가로가 긴 문서(진료비 세부내역서 등)를 세로 A4 폭에 맞추면 해상도가 반 토막 났다.
+        //   가로 문서는 90도 돌려 세로 A4에 꽉 채운다(모바일팩스에 사진을 직접 보낸 것과 같은 방식).
+        //   여백은 팩스 인쇄 불가 영역(약 4mm)만 두고, 맨 아래 한 줄만 첨부 표시용으로 비운다.
+        const M = 12, LABEL_H = 18;
+        const boxW = A4[0] - M * 2, boxH = A4[1] - M - LABEL_H;
+        if (img.width > img.height * 1.02) {
+          const sc = Math.min(boxW / img.height, boxH / img.width);
+          const dw = img.width * sc, dh = img.height * sc;   // 90도 돌면 dw=페이지 세로, dh=페이지 가로
+          pg.drawImage(img, {
+            x: M + (boxW - dh) / 2,
+            y: M + (boxH - dw) / 2 + dw,
+            width: dw, height: dh,
+            rotate: degrees(-90)
+          });
+        } else {
+          const sc = Math.min(boxW / img.width, boxH / img.height);
+          const dw = img.width * sc, dh = img.height * sc;
+          pg.drawImage(img, { x: M + (boxW - dw) / 2, y: M + (boxH - dh) / 2, width: dw, height: dh });
+        }
         pg.drawText('첨부 ' + (i + 1) + ' / ' + state.attachments.length + '  ·  ' + a.name,
-          { x: margin, y: 22, size: 7.5, font, color: rgb(0.45, 0.5, 0.56) });
+          { x: M, y: 5, size: 7.5, font, color: rgb(0.45, 0.5, 0.56) });
       }
     }
 
