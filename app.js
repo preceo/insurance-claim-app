@@ -43,7 +43,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.7';
+  const APP_VERSION = '1.12.8';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -163,6 +163,57 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
   function ymdDot(iso) { return (iso || '').replace(/-/g, '.'); }
+  /* ---------------- 날짜 정규화 (v1.12.8) ----------------
+     시트의 날짜 칸을 Apps Script(readRows_)가 Date 객체로 읽어 String(Date) 로 돌려주면
+     'Mon Dec 07 2026 09:00:00 GMT+0900 (한국 표준시)' 같은 영문 요일·표준시가 붙은 글자가 온다.
+     그 글자가 청구이력·암호문·시트에 다시 저장되면 날짜로 읽히지 않고, 청구서 날짜 칸도 깨진다.
+     들어오는 모양이 무엇이든 한국 기준 'YYYY-MM-DD' 하나로 맞춘다. */
+  const MONTH_EN = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function ymdOf(y, m, d) {
+    const yy = Number(y), mm = Number(m), dd = Number(d);
+    if (!yy || yy < 1900 || yy > 2200) return '';
+    if (!mm || mm < 1 || mm > 12) return '';
+    if (!dd || dd < 1 || dd > 31) return '';
+    return yy + '-' + padNum(mm) + '-' + padNum(dd);
+  }
+  function normalizeDateKR(v) {
+    if (v == null) return '';
+    if (v instanceof Date) {
+      if (isNaN(v.getTime())) return '';
+      return ymdOf(v.getFullYear(), v.getMonth() + 1, v.getDate());   // 기기 시간대(한국) 기준 날짜
+    }
+    const raw = String(v).trim();
+    if (!raw) return '';
+    let m;
+    // 2026-12-07 · 2026.12.07 · 2026. 12. 7 · 2026/12/7
+    if ((m = raw.match(/^(\d{4})[-./]\s*(\d{1,2})[-./]\s*(\d{1,2})\.?$/))) return ymdOf(m[1], m[2], m[3]);
+    // 20261207
+    if ((m = raw.match(/^(\d{4})(\d{2})(\d{2})$/))) return ymdOf(m[1], m[2], m[3]);
+    // 2026-12-07T09:00:00Z · 2026-12-07 09:00:00+09:00 — 시각이 붙은 값은 한국 시간으로 바꿔 날짜를 고른다
+    if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(raw)) {
+      const t = Date.parse(raw);
+      if (!isNaN(t)) {
+        const d = new Date(t + 9 * 3600 * 1000);
+        return ymdOf(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+      }
+    }
+    // 'Mon Dec 07 2026 09:00:00 GMT+0900 (한국 표준시)' · 'Dec 07, 2026' · 'Mon, 07 Dec 2026'
+    if ((m = raw.match(/([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/))) {
+      const mo = MONTH_EN[m[1].toLowerCase()];
+      if (mo) return ymdOf(m[3], mo, m[2]);
+    }
+    if ((m = raw.match(/(\d{1,2})\s+([A-Za-z]{3})[A-Za-z]*\.?,?\s+(\d{4})/))) {
+      const mo = MONTH_EN[m[2].toLowerCase()];
+      if (mo) return ymdOf(m[3], mo, m[1]);
+    }
+    return '';
+  }
+  /* 날짜로 읽히면 'YYYY-MM-DD', 못 읽으면 원래 글자를 그대로 둔다 (값을 잃지 않게) */
+  function normDateKeep(v) {
+    const n = normalizeDateKR(v);
+    if (n) return n;
+    return String(v == null ? '' : v).trim();
+  }
   function digitsOnly(s) { return (s || '').replace(/\D/g, ''); }
   function maskRrn(rrn) {
     const d = digitsOnly(rrn);
@@ -354,7 +405,7 @@
       rrn: digitsOnly(plainFieldOf(p0, 'rrn', o.rrnText || o.rrn)),
       insurer: plainFieldOf(p0, 'insurer', o.insurer),
       treatType: plainFieldOf(p0, 'treatType', o.treatType),
-      accidentDate: plainFieldOf(p0, 'accidentDate', o.accidentDate),
+      accidentDate: normDateKeep(plainFieldOf(p0, 'accidentDate', o.accidentDate)),
       hospital: plainFieldOf(p0, 'hospital', o.hospital),
       diagnosis: plainFieldOf(p0, 'diagnosis', o.diagnosis),
       memo: plainFieldOf(p0, 'memo', o.memo),
@@ -696,6 +747,9 @@
       HIST_SECRET_FIELDS.forEach((k) => { if (isMaskText(h[k])) h[k] = ''; });
       if (isMaskText(h.rrn)) h.rrn = '';
     }
+    // 사고일·접수일자는 어떤 모양으로 와도 'YYYY-MM-DD' 로 (v1.12.8 — 영문 요일·표준시 제거)
+    h.accidentDate = normDateKeep(h.accidentDate);
+    h.date = normDateKeep(h.date);
     return h;
   }
 
@@ -1121,14 +1175,14 @@
       list.forEach((h) => {
         const ins = sheetShown(h.insurer);
         const tt = sheetShown(h.treatType);
-        const ad = sheetShown(h.accidentDate);
+        const ad = normDateKeep(sheetShown(h.accidentDate));
         const st = sheetShown(h.status);
         const sm = sheetShown(h.statusMemo);
         const hiddenNote = h.locked ? ' · 잠금을 풀면 보험사·진단명·진행상태가 보입니다' : '';
         const item = document.createElement('div');
         item.className = 'hist-item';
         item.innerHTML =
-          '<div class="hist-top"><strong>' + esc(h.date || '—') + '</strong>' +
+          '<div class="hist-top"><strong>' + esc(normDateKeep(h.date) || '—') + '</strong>' +
             '<span class="hist-ins">' + esc(ins || '보험사 미상') + '</span>' +
             (h.enc ? '<span class="hist-badge enc" title="개인정보가 암호화되어 저장됩니다">🔒</span>' : '') +
             (st ? '<span class="cust-st ' + statusClass(st) + '">' + esc(normStatus(st)) + '</span>' : '') +
@@ -1526,7 +1580,7 @@
       diagnosis: ($('#fDiagnosis').value || '').trim(),
       insurer: tpl.insurer || '',
       treatType: deriveTreatType(),
-      accidentDate: $('#fAccidentDate').value || '',
+      accidentDate: normDateKeep($('#fAccidentDate').value),
       status: rec ? claimStatusOf(rec) : '접수완료',
       statusMemo: rec ? (rec.progressMemo || '') : ''
     };
@@ -2489,6 +2543,8 @@
   function dayKey(iso) {
     const s = String(iso || '');
     if (!s) return '';
+    const nk = normalizeDateKR(s);        // 영문 요일·표준시가 붙은 값도 날짜로 읽는다 (v1.12.8)
+    if (nk) return nk;
     const t = Date.parse(s);
     if (!isNaN(t)) {
       const d = new Date(t + 9 * 3600 * 1000);   // Asia/Seoul (UTC+9)
@@ -2574,7 +2630,7 @@
       insurer: tpl.insurer,
       customerId: cust.id,
       customerName: cust.name,
-      accidentDate: $('#fAccidentDate').value || '',
+      accidentDate: normDateKeep($('#fAccidentDate').value),
       accidentTime: $('#fAccidentTime').value || '',
       claimKind: state.claims.claimKind || '',
       accidentType: state.claims.accidentType || '',
@@ -2855,7 +2911,7 @@
       if (p && Number(p.v) === ENC_SCHEME) {          // 이 기기에 기억한 암호문이 지금 기준과 같다
         return {
           row: rowNo, name: rec.customerName || '', rrn: '', insurer: p.insurer || '',
-          treatType: p.treatType || '', accidentDate: p.accidentDate || '',
+          treatType: p.treatType || '', accidentDate: normDateKeep(p.accidentDate),
           hospital: p.hospital || '', diagnosis: p.diagnosis || '', memo: p.memo || '',
           status: p.status || '', statusMemo: p.statusMemo || '', enc: enc,
           savedAt: rec.sheetStamp || ''
@@ -3031,7 +3087,7 @@
     };
 
     prefillFromCustomer(cust);
-    $('#fAccidentDate').value = rec.accidentDate || todayISO();
+    $('#fAccidentDate').value = normalizeDateKR(rec.accidentDate) || todayISO();
     $('#fAccidentTime').value = rec.accidentTime || '';
     $('#fDiagnosis').value = rec.diagnosis || '';
     $('#fHospital').value = rec.hospital || '';
@@ -4008,7 +4064,7 @@
   }
 
   function splitDateTime(iso, time) {
-    const d = iso || todayISO();
+    const d = normalizeDateKR(iso) || todayISO();
     const t = time || '';
     return { y: d.slice(0, 4), m: d.slice(5, 7), d: d.slice(8, 10), h: t ? t.slice(0, 2) : '', mi: t ? t.slice(3, 5) : '' };
   }
@@ -5481,5 +5537,7 @@
     customerEncryptionOf: customerEncryptionOf, historyEncryptionOf: historyEncryptionOf,
     sheetRowIsPlain: sheetRowIsPlain, historyRowIsPlain: historyRowIsPlain,
     saveClaimToSheet: saveClaimToSheet, pushClaimStatusToSheet: pushClaimStatusToSheet,
+    normalizeDateKR: normalizeDateKR, normDateKeep: normDateKeep, dayKey: dayKey,
+    splitDateTime: splitDateTime,
   };
 })();

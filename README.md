@@ -78,7 +78,28 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
 - 모바일 PDF 공유는 `navigator.share` 지원 브라우저(Android Chrome, iOS Safari)에서 동작합니다.
 - 보험사 추가 시 좌표 측정이 필요합니다(`forms.json`).
 
-버전 1.12.7 · 2026-12
+버전 1.12.8 · 2026-12
+
+## v1.12.8 변경 (2026-12-08, 사고일·접수일을 YYYY-MM-DD 로)
+
+- **요청**: “구글시트중에서 청구이력 시트 사고일이 이렇게 나오는데 이것을 아라비아 숫자로 해줘. 한국 표준시 는 필요없어”
+  (`Wed Dec 02 2026 09:00:00 GMT+0900 (한국 표준시)` 같은 값)
+- **원인**: Apps Script `readRows_` 가 시트의 날짜 칸을 Date 객체로 읽어 `String(Date)`(=영문 요일·표준시가 붙은 글자)로 돌려주고,
+  앱이 그 글자를 다시 청구이력·암호문·시트에 저장하면서 글자로 굳었습니다. 청구서 날짜 칸(`splitDateTime`)도 그 값을 잘라 써서 깨질 수 있었습니다.
+- **앱(`app.js`)**
+  - `normalizeDateKR(v)` 추가 — `2026-12-07`, `2026. 12. 7.`, `2026/12/7`, `20261207`,
+    `Mon Dec 07 2026 09:00:00 GMT+0900 (한국 표준시)`, `Dec 07, 2026`, `07 Dec 2026`, ISO 시각(`…Z`, `+09:00`)을 모두 **`YYYY-MM-DD`** 로 맞춥니다.
+    날짜로 읽히지 않는 글자는 `normDateKeep()` 이 원래대로 둡니다(값 손실 없음).
+  - 적용 지점: `normSheetHistory`(시트 청구이력 읽기 — 접수일자·사고일), `historyEncryptionOf`(일괄 암호화·평문 복원·진행상태 갱신),
+    `saveClaimToSheet`·`recordClaim`(저장·기록), 재청구 날짜 입력, `dayKey`(목록·이번 달 필터), `splitDateTime`(청구서 날짜칸).
+- **Apps Script(`apps_script.gs` v1.8.1)** — `fmtDate_` 가 위 모양을 모두 `YYYY-MM-DD` 로 바꾸고, `listHistory_`·`listCustomers_` 가 날짜 칸을 글자로 돌려줍니다(`fmtStamp_` 추가).
+  **재배포는 선택입니다** — v1.8.0 그대로 두어도 앱이 받은 값을 정규화하므로 시트·청구서에 영문 요일이 다시 쌓이지 않습니다.
+  재배포하려면 `downloads/claimmate_apps_script.txt` 를 붙여넣고 [배포 관리] → 새 버전.
+- **검증**: `tests/claimmate_date_norm_e2e.py` **30건** 신규 — 영문 요일·점/슬래시/8자리/ISO 입력 변환, 암호문·시트 칸에 `GMT` 가 남지 않음,
+  이미 암호화된 행의 사고일 정규화, 시트 청구이력 패널 표시, 청구서 날짜칸(`2026/12/07`).
+  기존 테스트 전부 통과: `claimmate_encrypt_e2e.py` 116 · `claimmate_family_e2e.py` 77 · `claimmate_doccheck_e2e.py` 67 ·
+  `claimmate_script_unit.py` 58 · `claimmate_phone_format_e2e.py` 53 · `claimmate_samsung_recipient_e2e.py` 27 ·
+  `claimmate_photo_e2e.py` 13 · `claimmate_pdf_v1122_e2e.py` 19.
 
 ## v1.12.7 변경 (2026-12-08, 시트는 이름만 남기고 전부 암호화)
 

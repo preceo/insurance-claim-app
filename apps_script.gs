@@ -38,7 +38,7 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.8.0';
+var VERSION = '1.8.1';
 
 var ENC_COL = '암호화데이터';
 var HASH_COL = '식별해시';
@@ -195,9 +195,35 @@ function fmtDate_(v) {
     return Utilities.formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd');
   }
   var s = str_(v);
+  if (!s) return '';
+  // 2026-12-07 · 2026.12.07 · 2026. 12. 7 · 2026/12/7
+  var m = s.match(/^(\d{4})[-./]\s*(\d{1,2})[-./]\s*(\d{1,2})\.?$/);
+  if (m) return m[1] + '-' + pad2_(m[2]) + '-' + pad2_(m[3]);
+  // 2026-12-07T09:00:00Z · 2026-12-07 09:00:00+09:00
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(s)) {
+    var d0 = new Date(s);
+    if (!isNaN(d0.getTime())) return Utilities.formatDate(d0, 'Asia/Seoul', 'yyyy-MM-dd');
+  }
   var d = digits_(s);
   if (d.length === 8) return d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6);
+  // 'Wed Dec 02 2026 09:00:00 GMT+0900 (한국 표준시)' — 요일·시각·표준시를 떼고 날짜만
+  var MON = MONTHS_EN;
+  m = s.match(/([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/);
+  if (m && MON[m[1].toLowerCase()]) return m[3] + '-' + pad2_(MON[m[1].toLowerCase()]) + '-' + pad2_(m[2]);
+  m = s.match(/(\d{1,2})\s+([A-Za-z]{3})[A-Za-z]*\.?,?\s+(\d{4})/);
+  if (m && MON[m[2].toLowerCase()]) return m[3] + '-' + pad2_(MON[m[2].toLowerCase()]) + '-' + pad2_(m[1]);
   return s.replace(/[./]/g, '-');
+}
+
+var MONTHS_EN = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function pad2_(n) { var x = String(Number(n)); return x.length < 2 ? '0' + x : x; }
+
+/* 등록시각·수정일 같은 날짜+시각 칸도 Date 객체면 글자로 (v1.8.1) */
+function fmtStamp_(v) {
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    return Utilities.formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  }
+  return str_(v);
 }
 
 function nowDates_() {
@@ -243,8 +269,8 @@ function listCustomers_() {
       hash: str_(o[HASH_COL]),
       enc: str_(o[ENC_COL]),
       row: o._row,
-      createdAt: str_(o['등록일']),
-      updatedAt: str_(o['수정일'])
+      createdAt: fmtDate_(o['등록일']),
+      updatedAt: fmtStamp_(o['수정일'])
     };
   }).filter(function (c) { return c.name; });
 }
@@ -381,16 +407,16 @@ function listHistory_(limit) {
   var sh = getSheet_(T_HISTORY);
   var rows = readRows_(sh, HEADERS[T_HISTORY]).map(function (o) {
     return {
-      date: str_(o['접수일자']),
+      date: fmtDate_(o['접수일자']),
       name: str_(o['이름']),
       rrn: str_(o['주민등록번호']),
       insurer: str_(o['보험사']),
       treatType: str_(o['치료구분']),
-      accidentDate: str_(o['사고일']),
+      accidentDate: fmtDate_(o['사고일']),
       hospital: str_(o['병원명']),
       diagnosis: str_(o['진단명']),
       memo: str_(o['메모']),
-      savedAt: str_(o['등록시각']),
+      savedAt: fmtStamp_(o['등록시각']),
       status: str_(o['진행상태']),
       statusMemo: str_(o['진행메모']),
       enc: str_(o[ENC_COL]),
