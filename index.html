@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.12.0" />
+<link rel="stylesheet" href="styles.css?v=1.12.3" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -209,15 +209,27 @@
         <button class="chip" data-value="insured">피보험자</button>
         <button class="chip" data-value="other">기타</button>
       </div>
-      <div id="recipientOther" class="field-grid hidden">
+      <div id="recipientFields" class="field-grid">
         <label class="field">
-          <span>기타 성명</span>
+          <span>받으실 분 성명</span>
           <input type="text" id="fRecipientName" placeholder="예: 김혜민" />
         </label>
         <label class="field">
-          <span>피보험자와의 관계</span>
-          <input type="text" id="fRecipientRelation" placeholder="예: 배우자" />
+          <span>받으실 분 연락처</span>
+          <input type="text" id="fRecipientPhone" inputmode="tel" maxlength="20" placeholder="010-0000-0000" />
         </label>
+      </div>
+      <div class="row-btns">
+        <button id="btnRecipientAuto" class="btn btn-ghost btn-sm" type="button">↺ 고른 분 정보로 채우기</button>
+      </div>
+      <p class="mini-note" id="recipientHint">보험계약자·피보험자를 고르면 성명·연락처가 자동으로 채워집니다. 비어 있거나 고칠 부분은 직접 입력하세요.</p>
+      <label class="field hidden" id="recipientRelationWrap">
+        <span>피보험자와의 관계</span>
+        <input type="text" id="fRecipientRelation" placeholder="예: 배우자" />
+      </label>
+      <div id="notifyBox" class="hidden">
+        <span class="field-label">보상안내 방법 <em>청구서 안내방법 칸에 V 표시</em></span>
+        <div class="chips" id="chipsNotify"></div>
       </div>
 
       <div id="includeBox" class="opt-box">
@@ -543,7 +555,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.12.2 · 손해보험 11개사 · 시트 개인정보 전면 암호화(AES-256) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.12.3 · 손해보험 11개사 · 시트 개인정보 전면 암호화(AES-256) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -686,7 +698,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.12.2"></script>
-<script src="app.js?v=1.12.2"></script>
+<script src="crop.js?v=1.12.3"></script>
+<script src="app.js?v=1.12.3"></script>
 </body>
 </html>

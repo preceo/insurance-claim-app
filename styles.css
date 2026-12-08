@@ -354,6 +354,10 @@ html, body {
 .field-label em { font-style: normal; font-weight: 600; color: var(--muted); font-size: 11px; margin-left: 4px; }
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
+/* 보상안내 받으실 분 — 이름·연락처 입력칸과 안내방법 (v1.12.3) */
+#recipientFields { margin-top: 10px; }
+#recipientRelationWrap, #notifyBox { margin-top: 14px; }
+
 /* 선택 기재 박스 */
 .opt-box {
   margin: 4px 0 16px; padding: 12px 14px 6px;

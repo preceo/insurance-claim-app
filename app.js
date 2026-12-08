@@ -21,6 +21,9 @@
               마스킹 표시값 + AES-256 암호문(암호화데이터 열)으로만 저장, 예전 평문 행 일괄 암호화 버튼
    - v1.12.2: 첨부 배치 — 가로로 긴 문서(세부내역서 등)는 90도 돌려 세로 A4를 꽉 채우고,
               여백을 12pt 로 줄임(모바일팩스에 사진을 직접 보낸 방식과 같게). 보정 결과는 무손실 PNG
+   - v1.12.3: 보상안내 받으실 분 — 계약자·피보험자를 고르면 성명·연락처가 자동으로 채워지고
+              직접 고칠 수 있는 칸을 넣음(기타는 직접 입력). 삼성화재 1p 보상관련 안내처의
+              보험금 수령인 성명·휴대폰과 안내방법(기본 문자메시지) V 를 기재
    ============================================================ */
 (function () {
   'use strict';
@@ -32,7 +35,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.2';
+  const APP_VERSION = '1.12.3';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -65,6 +68,7 @@
     opts: {                // 1페이지 기재 옵션
       include: { company: false, dept: false, job: false, address: false },
       recipient: ['contractor'],   // contractor | insured | other
+      notify: ['문자메시지'],       // 보상안내 방법(양식에 notify 칸이 있는 보험사만 찍힌다, v1.12.3)
       accountMode: 'direct',       // auto | direct
       contractorSame: true,        // 계약자·수익자 = 피보험자 (v1.8)
       contractorAccount: true      // 수익자 계좌도 계약자 계좌 사용 (v1.8)
@@ -72,6 +76,7 @@
     contractor: {          // 분리 입력한 계약자 (메모리에만 보관)
       name: '', rrn: '', relation: '', phone: '', bank: '', account: '', holder: ''
     },
+    recipientAuto: { name: '', phone: '' },   // 보상안내 받으실 분에 마지막으로 자동 채운 값 (v1.12.3)
     contractorMap: {},      // 피보험자키 → 직전 계약자 { name, rrnEnc, relation, bank, account, holder, at }
     suggest: null,          // 지금 띄울 직전 계약자 추천 { name, rrn, relation, bank, account, holder, source }
     contractorFor: null,    // 지금 계약자 입력이 묶인 피보험자 id
@@ -1521,6 +1526,7 @@
     if (primaryChanged) initConsentForTemplate();
     renderInsurers();
     renderChips();
+    renderNotify();
     renderCustomerLine();
     updateNextState();
   }
@@ -1532,6 +1538,7 @@
     initConsentForTemplate();
     renderInsurers();
     renderChips();
+    renderNotify();
     renderCustomerLine();
     updateNextState();
   }
@@ -2172,6 +2179,7 @@
     }
     renderContractorSuggest();
     renderPartyLine();
+    syncRecipientFields('soft');
     if (state.step === 6) renderSummary();
   }
 
@@ -2314,7 +2322,9 @@
       accountMode: state.opts.accountMode,
       recipient: (state.opts.recipient || []).slice(),
       recipientName: $('#fRecipientName').value.trim(),
+      recipientPhone: $('#fRecipientPhone') ? $('#fRecipientPhone').value.trim() : '',
       recipientRelation: $('#fRecipientRelation').value.trim(),
+      notify: (state.opts.notify || []).slice(),
       include: Object.assign({}, state.opts.include),
       contractorSame: state.opts.contractorSame !== false,
       contractorName: state.opts.contractorSame !== false ? '' : contractorData().name,
@@ -2740,7 +2750,12 @@
     setContractorRelation(sameParty ? '' : (rec.contractorRelation || ''));
     renderContractorUI();
     $('#fRecipientName').value = rec.recipientName || '';
+    if ($('#fRecipientPhone')) $('#fRecipientPhone').value = rec.recipientPhone || '';
     $('#fRecipientRelation').value = rec.recipientRelation || '';
+    if (Array.isArray(rec.notify) && rec.notify.length) state.opts.notify = rec.notify.slice();
+    renderRecipient();
+    renderNotify();
+    state.recipientAuto = { name: $('#fRecipientName').value.trim(), phone: ($('#fRecipientPhone') || {}).value || '' };
 
     // 서명·첨부·발행 결과는 새로 받는다
     state.signature = null;
@@ -2946,7 +2961,9 @@
     최초: '최초 청구', 신규: '최초 청구', 추가: '동일사고 추가',
     입원: '입원', 통원: '통원',
     실손의료비: '실손의료비', 입원일당: '입원일당', 진단: '진단비', 수술: '수술비',
-    사망: '사망', 장해: '후유장해', 비용: '비용', 기타: '기타'
+    사망: '사망', 장해: '후유장해', 비용: '비용', 기타: '기타',
+    // 보상안내 방법 (v1.12.3 — 삼성화재 1p 안내방법 칸)
+    문자메시지: '문자메시지', email: 'e-mail', '팩스': '팩스', '유선': '유선(전화)', '우편': '우편'
   };
   const CHIP_GROUP = [
     { key: 'accidentType', el: '#chipsAccidentType', single: true },
@@ -3760,8 +3777,14 @@
     const rrnText = rrn.slice(0, 6) + '-' + rrn.slice(6);
     // 보상안내 받으실 분이 계약자면 계약자 이름·휴대전화를 쓴다
     const recIsContractor = !sameParty && (opt.recipient || []).indexOf('contractor') >= 0;
-    const recPhone = (recIsContractor && cData.phone) ? cData.phone : (cust.phone || '');
-    const recName = otherRecipient ? $('#fRecipientName').value.trim() : (recIsContractor ? cName : cust.name);
+    const recPhoneAuto = (recIsContractor && cData.phone) ? cData.phone : (cust.phone || '');
+    const recNameAuto = otherRecipient ? '' : (recIsContractor ? cName : cust.name);
+    // 3단계에 직접 입력한 값이 먼저다 (v1.12.3 — 비우면 고른 분 값으로 대신한다)
+    const recName = ($('#fRecipientName') ? $('#fRecipientName').value.trim() : '') || recNameAuto;
+    const recPhone = ($('#fRecipientPhone') ? $('#fRecipientPhone').value.trim() : '') || recPhoneAuto;
+    // 기타만 골랐는데 입력칸도 비었으면 피보험자 연락처를 '기타' 칸에 찍지 않는다
+    const recKeepForOther = otherRecipient && !(opt.recipient || []).some((r) => r === 'contractor' || r === 'insured');
+    const recPhoneForLabel = (recKeepForOther && !(($('#fRecipientPhone') || {}).value || '').trim()) ? '' : recPhone;
     const signerPhone = sameParty ? (cust.phone || '') : (cData.phone || cust.phone || '');
 
     /* ---- 보험금 수령 계좌의 예금주 ----
@@ -3789,10 +3812,11 @@
       contractorRrn: cRrnText,
       contractorRelation: cRelation,
       contactName: recName,
+      contactPhone: recPhoneForLabel,
       signerPhone: signerPhone,
-      recipientPhone: recPhone,
-      recipientName: otherRecipient ? $('#fRecipientName').value.trim() : '',
-      recipientRelation: otherRecipient ? $('#fRecipientRelation').value.trim() : '',
+      recipientPhone: recPhoneForLabel,
+      recipientName: recName,
+      recipientRelation: otherRecipient ? ($('#fRecipientRelation').value || '').trim() : '',
       diagnosis: incident.diagnosis,
       hospital: $('#fHospital').value.trim(),
       accidentPlace: $('#fPlace').value.trim(),
@@ -3859,8 +3883,7 @@
       // 부서명·하시는 일·주소·회사명은 선택한 경우에만 기재
       if ((tpl.optionalFields || []).indexOf(key) >= 0 && !opt.include[key]) continue;
       // 보상안내 받으실 분 휴대전화 — 보험계약자·피보험자를 고른 경우에만 기재
-      if (key === 'recipientPhone' &&
-        !(opt.recipient || []).some((r) => r === 'contractor' || r === 'insured')) continue;
+      if (key === 'recipientPhone' && !recPhoneForLabel) continue;
 
       const page = pageAt(f);
       const baseY = page.getHeight() - f.y;
@@ -4021,6 +4044,14 @@
     const RECIPIENT_LABEL = { contractor: '보험계약자', insured: '피보험자', other: '기타' };
     (opt.recipient || []).forEach((k) => {
       drawCheck(((tpl.checks || {}).recipient || {})[RECIPIENT_LABEL[k]]);
+    });
+
+    // 보상안내 방법(문자메시지·e-mail·팩스·유선·우편) — 양식에 notify 칸이 있는 보험사만 (v1.12.3)
+    const notifyMap = (tpl.checks || {}).notify || {};
+    const notifySel = (opt.notify && opt.notify.length) ? opt.notify : Object.keys(notifyMap).slice(0, 1);
+    notifySel.forEach((v) => {
+      const key = resolveCheckValue(tpl, 'notify', v);
+      drawCheck(key ? notifyMap[key] : null);
     });
 
     // 4. 보험금 받으실 계좌 — 자동이체계좌 요청을 고른 경우에만 체크
@@ -4467,7 +4498,7 @@
         ? '피보험자 = 계약자·수익자 (같은 서명)'
         : ((state.signature ? '피보험자 서명' : '피보험자 서명 없음') + ' · ' + (state.signature2 ? '계약자 서명' : '계약자 이름 서명')));
     const markCount = consentMarkCount();
-    const rows = [
+    let rows = [
       ['보험사', multi
         ? selectedNames().join(' · ') + ' (' + tpls.length + '곳)'
         : (t ? t.insurer + ' · ' + t.title : '—')],
@@ -4479,6 +4510,16 @@
       ['사고일', ($('#fAccidentDate').value || '—') + ($('#fAccidentTime').value ? ' ' + $('#fAccidentTime').value : '')],
       ['청구 담보', covText],
       ['보상안내 받으실 분', recText],
+      ['받으실 분 성명·연락처', (function () {
+        const n = ($('#fRecipientName') ? $('#fRecipientName').value.trim() : '');
+        const p = ($('#fRecipientPhone') ? $('#fRecipientPhone').value.trim() : '');
+        return (n || p) ? ((n || '성명 없음') + (p ? ' · ' + p : ' · 연락처 없음')) : '—';
+      })()]
+    ];
+    if (mergedNotifyMethods().length) {
+      rows.push(['보상안내 방법', (state.opts.notify || []).map((v) => CHIP_LABEL[v] || v).join(' · ') || '—']);
+    }
+    rows = rows.concat([
       ['수령 계좌', state.opts.accountMode === 'auto' ? '자동이체계좌 요청' : '계좌 직접 입력'],
       ['1페이지 기재', incText],
       ['서명', signText],
@@ -4499,7 +4540,7 @@
         ? '보험사별 청구서 ' + tpls.length + '부' + (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')
         : (t && t.keepPages ? t.keepPages.length + '페이지' : '—') +
           (state.attachments.length ? ' + 첨부 ' + state.attachments.length + '건' : '')]
-    ];
+    ]);
     $('#summaryBox').innerHTML = rows.map((r) =>
       '<div class="summary-row"><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join('');
     renderSheetSaveBox();
@@ -4565,8 +4606,42 @@
       b.classList.toggle('on', (state.opts.recipient || []).indexOf(b.dataset.value) >= 0);
     });
     const other = (state.opts.recipient || []).indexOf('other') >= 0;
-    const box = $('#recipientOther');
-    if (box) box.classList.toggle('hidden', !other);
+    const relWrap = $('#recipientRelationWrap');
+    if (relWrap) relWrap.classList.toggle('hidden', !other);
+    syncRecipientFields('soft');
+  }
+
+  /* ---------------- 보상안내 받으실 분 — 이름·연락처 (v1.12.3) ----------------
+     고른 사람(보험계약자·피보험자)의 이름·연락처를 자동으로 채우고, 기타면 직접 입력한다.
+     직접 고친 값은 지키고, 선택이 바뀌면 새로 고른 분의 값으로 다시 채운다. */
+  function recipientAutoValue() {
+    const arr = state.opts.recipient || [];
+    const cust = currentCustomer();
+    const same = state.opts.contractorSame !== false;
+    const c = contractorData();
+    const cName = same ? ((cust && cust.name) || '') : (c.name || (cust && cust.name) || '');
+    const cPhone = (state.contractor && state.contractor.phone) || (cust && cust.phone) || '';
+    const first = arr[0];
+    if (first === 'contractor') return { name: cName, phone: cPhone };
+    if (first === 'insured') return { name: (cust && cust.name) || '', phone: (cust && cust.phone) || '' };
+    return { name: '', phone: '' };   // 기타이거나 아무도 고르지 않음 — 직접 입력
+  }
+
+  function syncRecipientFields(mode) {
+    const nameEl = $('#fRecipientName');
+    const phoneEl = $('#fRecipientPhone');
+    if (!nameEl || !phoneEl) return;
+    const auto = recipientAutoValue();
+    const last = state.recipientAuto || { name: '', phone: '' };
+    const setIf = (el, val, prev) => {
+      const cur = el.value.trim();
+      const manual = !!cur && cur !== prev;          // 손으로 고친 값
+      if (mode === 'force' || !manual || (mode === 'toggle' && val)) el.value = val;
+    };
+    setIf(nameEl, auto.name, last.name);
+    setIf(phoneEl, auto.phone, last.phone);
+    state.recipientAuto = auto;
+    if (state.step === 6) renderSummary();
   }
 
   function toggleRecipient(v) {
@@ -4575,6 +4650,56 @@
     if (i >= 0) arr.splice(i, 1); else arr.push(v);
     state.opts.recipient = arr;
     renderRecipient();
+    syncRecipientFields('toggle');
+    if (state.step === 6) renderSummary();
+  }
+
+  /* ---------------- 보상안내 방법(안내방법) — 양식에 notify 칸이 있는 보험사만 (v1.12.3) ---------------- */
+  function mergedNotifyMethods() {
+    const seen = {};
+    const out = [];
+    selectedTemplates().forEach((t) => {
+      Object.keys(((t.checks || {}).notify) || {}).forEach((k) => {
+        const lab = CHIP_LABEL[k] || k;
+        if (seen[lab]) return;
+        seen[lab] = true;
+        out.push(k);
+      });
+    });
+    return out;
+  }
+
+  function renderNotify() {
+    const box = $('#chipsNotify');
+    const wrap = $('#notifyBox');
+    if (!box || !wrap) return;
+    const methods = mergedNotifyMethods();
+    wrap.classList.toggle('hidden', !methods.length);
+    box.innerHTML = '';
+    methods.forEach((v) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.dataset.value = v;
+      b.textContent = CHIP_LABEL[v] || v;
+      b.addEventListener('click', () => toggleNotify(v));
+      box.appendChild(b);
+    });
+    syncNotifyUI();
+  }
+
+  function syncNotifyUI() {
+    $$('#chipsNotify .chip').forEach((b) => {
+      b.classList.toggle('on', (state.opts.notify || []).indexOf(b.dataset.value) >= 0);
+    });
+  }
+
+  function toggleNotify(v) {
+    const arr = (state.opts.notify || []).slice();
+    const i = arr.indexOf(v);
+    if (i >= 0) arr.splice(i, 1); else arr.push(v);
+    state.opts.notify = arr;
+    syncNotifyUI();
     if (state.step === 6) renderSummary();
   }
 
@@ -4588,6 +4713,7 @@
 
   function initOptionsUI() {
     renderRecipient();
+    renderNotify();
     setAccountMode(state.opts.accountMode);
     $$('#includeBox input[type=checkbox]').forEach((cb) => {
       cb.checked = !!state.opts.include[cb.dataset.k];
@@ -4947,10 +5073,16 @@
         if (state.step === 6) renderSummary();
       });
     });
-    ['#fRecipientName', '#fRecipientRelation'].forEach((sel) => {
+    ['#fRecipientName', '#fRecipientPhone', '#fRecipientRelation'].forEach((sel) => {
       const el = $(sel);
       if (el) el.addEventListener('input', () => { if (state.step === 6) renderSummary(); });
     });
+    if ($('#btnRecipientAuto')) {
+      $('#btnRecipientAuto').addEventListener('click', () => {
+        syncRecipientFields('force');
+        toast('고른 분의 성명·연락처로 채웠습니다.', 2000);
+      });
+    }
 
     $('#fileInput').addEventListener('change', (e) => {
       addFiles(e.target.files);
