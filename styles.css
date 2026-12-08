@@ -552,6 +552,8 @@ html, body {
   background: rgba(10, 22, 38, .5); padding: 20px;
 }
 .modal.hidden { display: none; }
+/* v1.12.5: ☁️ 시트·⚙️ 설정 모달 위에서 잠금을 풀 수 있도록 잠금 해제 창을 맨 위에 띄운다 */
+#unlockModal { z-index: 70; }
 .modal-card {
   width: 100%; max-width: 380px; background: #fff; border-radius: 18px; padding: 22px;
   box-shadow: 0 24px 60px rgba(10,22,38,.3); max-height: 88vh; overflow-y: auto;

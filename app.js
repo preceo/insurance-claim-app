@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.10.4)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.5)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -25,6 +25,8 @@
               직접 고칠 수 있는 칸을 넣음(기타는 직접 입력). 삼성화재 1p 보상관련 안내처의
               보험금 수령인 성명·휴대폰과 안내방법(기본 문자메시지) V 를 기재
    - v1.12.4: 삼성화재 청구 팩스번호 변경 0505-161-1166 → 0505-162-0872 (templates/forms.json)
+   - v1.12.5: 시트 평문 복원(일괄 복호화) — 암호화데이터를 지금 마스터 비밀번호로 풀어
+              시트에 평문 원문을 되돌리고 암호화데이터·식별해시 열을 비운다 (Apps Script 재배포 불필요)
    ============================================================ */
 (function () {
   'use strict';
@@ -36,7 +38,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.4';
+  const APP_VERSION = '1.12.5';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -478,6 +480,7 @@
       });
     },
     // 기존 평문 행 일괄 암호화 (v1.12.0) — 앱이 만든 마스킹 값·암호문·해시를 시트에 덮어쓴다
+    // 같은 엔드포인트를 평문 복원(v1.12.5)에도 쓴다 — values 에 '암호화데이터': '' 를 넣어 그 열을 비운다
     async encryptAll(b) {
       return this.post({
         action: 'encryptAll',
@@ -784,6 +787,124 @@
     }
     if (note) note.textContent = '✅ 고객정보 ' + doneC + '명 · 청구이력 ' + doneH + '건을 암호화했습니다. 이제 시트에는 마스킹 값과 암호문만 남습니다.';
     toast('시트 암호화 완료 — 고객 ' + doneC + '명 · 이력 ' + doneH + '건', 3600);
+    await refreshAfterMigrate();
+  }
+
+  /* ---------------- 기존 시트 평문 복원 · 일괄 복호화 (v1.12.5) --------------
+     v1.12.0 이후 시트에 쌓인 행(마스킹 표시값 + 암호화데이터)을 지금 마스터 비밀번호로 풀어
+     평문 원문으로 되돌린다. 암호키가 다르거나 손상된 행은 건드리지 않고 건너뛴다.
+     · Apps Script 재배포 없이 v1.8.0 의 encryptAll 로 처리한다:
+       스크립트(writeEncRows_)는 values 로 받은 머리글 열을 그대로 덮어쓰고, enc 가 빈 값일 때만
+       '암호화데이터' 열을 건드리지 않는다. 그래서 '암호화데이터'·'식별해시'를 빈 값으로 values 에
+       함께 넣으면 그 두 열이 비워진다 (enc 는 보내지 않는다). */
+  async function decryptSheetPlain() {
+    const note = $('#shDecryptNote');
+    if (!sheetConnected()) { toast('☁️ 시트를 먼저 연결하세요.'); return; }
+    if (!isUnlocked()) {
+      toast('일괄 복호화는 잠금 해제가 필요합니다.', 2600);
+      ensureUnlocked(() => decryptSheetPlain());
+      return;
+    }
+    if (note) note.textContent = '시트를 읽는 중…';
+    let cres;
+    let hres;
+    try {
+      cres = await api.customers();
+      if (!cres || !cres.ok) throw new Error((cres && cres.error) || '고객 목록을 읽지 못했습니다.');
+      hres = await api.history(5000);
+      if (!hres || !hres.ok) throw new Error((hres && hres.error) || '청구이력을 읽지 못했습니다.');
+    } catch (e) {
+      if (note) note.textContent = '⚠️ ' + (e.message || e);
+      toast('시트를 읽지 못했습니다: ' + (e.message || e), 3600);
+      return;
+    }
+
+    const txt = (v) => String(v == null ? '' : v);
+    const custRows = [];
+    const histRows = [];
+    let failC = 0;
+    let failH = 0;
+    (cres.customers || []).forEach((c) => {
+      if (!String(c.enc || '').trim()) return;          // 암호문이 없는 행(이미 평문)은 그대로 둔다
+      const p = decSheetData(c.enc);
+      if (!p) { failC++; return; }                      // 다른 키·손상된 암호문 — 건드리지 않는다
+      custRows.push({
+        row: c.row,
+        values: {
+          '주민등록번호': prettyRrn(p.rrn), '전화번호': txt(p.phone), '주소': txt(p.address),
+          '직업': txt(p.job), '은행명': txt(p.bank), '계좌번호': txt(p.account), '메모': txt(p.memo),
+          '암호화데이터': '', '식별해시': ''
+        }
+      });
+    });
+    (hres.history || []).forEach((h) => {
+      if (!String(h.enc || '').trim()) return;
+      const p = decSheetData(h.enc);
+      if (!p) { failH++; return; }
+      histRows.push({
+        row: h.row,
+        values: {
+          '주민등록번호': p.rrn ? prettyRrn(p.rrn) : String(h.rrn || ''),
+          '병원명': txt(p.hospital), '진단명': txt(p.diagnosis), '메모': txt(p.memo),
+          '암호화데이터': ''
+        }
+      });
+    });
+
+    const total = custRows.length + histRows.length;
+    const fails = failC + failH;
+    const failLine = fails
+      ? '\n· 암호키가 달라 그대로 둘 행: 고객정보 ' + failC + '명 · 청구이력 ' + failH + '건'
+      : '';
+    if (!total) {
+      if (note) {
+        note.textContent = fails
+          ? '✅ 지금 비밀번호로 풀 수 있는 암호문이 없습니다 — 암호키가 다른 ' + fails + '건은 그대로 두었습니다.'
+          : '✅ 시트에 암호문이 남아 있지 않습니다 — 이미 모두 평문입니다.';
+      }
+      toast(fails ? '복호화할 수 있는 행이 없습니다.' : '복원할 암호문이 없습니다.', 3000);
+      return;
+    }
+    if (note) note.textContent = '암호화된 고객 ' + custRows.length + '명 · 청구이력 ' + histRows.length + '건을 찾았습니다.';
+    const ok = await askConfirm(
+      '시트에 암호화되어 저장된 행을 평문으로 되돌립니다.\n\n' +
+      '· 복원할 고객정보 ' + custRows.length + '명\n· 복원할 청구이력 ' + histRows.length + '건' + failLine + '\n\n' +
+      '주민번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명이 시트에 평문으로 보이게 됩니다.\n' +
+      '되돌리려면 「🔒 기존 시트 평문 일괄 암호화」를 다시 누르면 됩니다.',
+      { title: '기존 시트 평문 복원 (일괄 복호화)', okText: '복원', danger: true });
+    if (!ok) {
+      if (note) note.textContent = '취소했습니다. 시트는 그대로입니다.';
+      return;
+    }
+
+    let doneC = 0;
+    let doneH = 0;
+    const step = 200;
+    try {
+      for (let i = 0; i < custRows.length; i += step) {
+        if (note) note.textContent = '고객정보 복원 중… ' + Math.min(i + step, custRows.length) + ' / ' + custRows.length;
+        const res = await api.encryptAll({ customers: custRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        doneC += (res.counts && res.counts.customers) || 0;
+      }
+      for (let i = 0; i < histRows.length; i += step) {
+        if (note) note.textContent = '청구이력 복원 중… ' + Math.min(i + step, histRows.length) + ' / ' + histRows.length;
+        const res = await api.encryptAll({ history: histRows.slice(i, i + step) });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+        doneH += (res.counts && res.counts.history) || 0;
+      }
+    } catch (e) {
+      if (note) note.textContent = '⚠️ ' + (e.message || e) + ' — 고객 ' + doneC + '명 · 이력 ' + doneH + '건까지 복원했습니다.';
+      toast('일부만 복원했습니다: ' + (e.message || e), 4000);
+      await refreshAfterMigrate();
+      return;
+    }
+    if (note) {
+      note.textContent = '✅ 고객정보 ' + doneC + '명 · 청구이력 ' + doneH + '건을 평문으로 복원했습니다.' +
+        (fails ? ' (암호키가 달라 ' + fails + '건은 그대로 두었습니다)' : '') +
+        ' 이제 시트에서 원문이 그대로 보입니다.';
+    }
+    toast('평문 복원 완료 — 복원 ' + (doneC + doneH) + '건' + (fails ? ' · 실패 ' + fails + '건' : ''), 4000);
     await refreshAfterMigrate();
   }
 
@@ -4998,6 +5119,7 @@
     $('#shLoadCustomers').addEventListener('click', () => loadSheetIntoModal('customers'));
     $('#shLoadHistory').addEventListener('click', () => loadSheetIntoModal('history'));
     if ($('#shMigrate')) $('#shMigrate').addEventListener('click', migrateSheetEncrypt);
+    if ($('#shDecrypt')) $('#shDecrypt').addEventListener('click', decryptSheetPlain);
     $('#btnSheetCustomers').addEventListener('click', () => openImportModal('select'));
     $('#custSheet').addEventListener('click', () => openImportModal('fill'));
     $('#impClose').addEventListener('click', closeImportModal);
