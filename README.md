@@ -82,7 +82,9 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
   - 앱의 보험사 선택 카드, 청구서 발행 후 팩스번호 박스·복사, '모바일 팩스로 공유' 자동 복사에 모두 같은 값이 쓰입니다.
   - README 보험사별 청구 팩스번호 표.
 - **그대로 둔 것**: 가설동(가입설계동의서) 쪽 삼성화재 팩스 `0505-166-1001`(`consent-core.js`·`consent.js`·`consent.html`)은 별개 번호라 건드리지 않았습니다.
-- **검증**: 기존 테스트 전부 통과(아래 v1.12.3 검증 목록과 같은 세트), 라이브 페이지에서 삼성화재 카드·발행 화면 팩스번호 `0505-162-0872` 확인.
+- **검증**: 기존 테스트 전부 통과 — `claimmate_script_unit.py` 38/38 · `claimmate_doccheck_e2e.py` 67/67 · `claimmate_family_e2e.py` 78/78 · `claimmate_encrypt_e2e.py` 65/65 · `claimmate_photo_e2e.py` 13/13, 그리고 `claimmate_samsung_recipient_e2e.py` 27/27(v1.12.2 베이스와 비교 — 바뀐 글자 없음, 팩스번호는 청구서 PDF에 찍히지 않음).
+  - 라이브 `https://preceo.github.io/insurance-claim-app/` 에서 `claimmate_live_v1124.py` 11건 통과: 버전 표기 v1.12.4 · 삼성화재 카드 `팩스 0505-162-0872` · 앱 어느 곳에도 `0505-161-1166` 없음 · 청구서 발행 화면 팩스 상자 `0505-162-0872` · 가설동 `consent-core.js` 는 `0505-166-1001` 그대로.
+  - 화면 캡처: `claimmate-fax-v1.12.4/라이브_발행_팩스_v1.12.4.png` (저장소 밖 작업 폴더)
 
 ## v1.12.3 변경 (2026-12-08, 삼성화재 보상관련 안내처 · 보상안내 받으실 분 입력)
 
