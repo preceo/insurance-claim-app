@@ -659,6 +659,11 @@ body.crop-open .toast { bottom: calc(186px + env(safe-area-inset-bottom, 0px)); 
 .imp-meta { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
 .imp-go { font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; }
 .settings-sheet .btn { white-space: nowrap; flex: 0 0 auto; }
+.mini-check { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #33465c; white-space: nowrap; }
+.mini-check input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+/* v1.13.0 — 카드별 드라이브 저장 상태 */
+.res-drive { margin-top: 8px; font-size: 11.5px; color: #0e7c66; word-break: break-all; }
+.res-drive a { color: #0b6a58; font-weight: 700; }
 
 /* ===== v1.6.0: 문서 가장자리 조정 / v1.6.1: 자동 여백 맞춤 ===== */
 body.crop-open { overflow: hidden; }

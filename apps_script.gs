@@ -1,5 +1,5 @@
 /*************************************************************
- * 클레임메이트 · 구글 시트 중계 스크립트 (v1.8.0)  — 저장소 공용판
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.9.0)  — 저장소 공용판
  * 시트: 「클레임메이트 고객·청구 관리」
  *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
@@ -9,7 +9,16 @@
  *  · POST {action:'saveClaim'}    → 고객정보 추가/갱신 + 청구이력 1행 추가
  *  · POST {action:'saveCustomer'} → 고객정보만 추가/갱신
  *  · POST {action:'encryptAll'}   → 기존 평문 행을 한 번에 암호화 (v1.8.0)
+ *  · POST {action:'savePdf'}      → PDF(잠금본)를 드라이브 「보험금 청구」 폴더에 저장 (v1.9.0)
  *  · GET/POST {action:'updateClaimStatus'} → 청구이력 1행의 진행상태·진행메모 수정 (v1.6.0)
+ *
+ *  ★ v1.9.0 드라이브 보관함 ★
+ *    앱이 만든 잠금 PDF(열기 비밀번호 552300, 브라우저에서 암호화)를 base64 로 받아
+ *    내 드라이브 바로 아래의 「보험금 청구」 폴더에 'YYYYMMDD_피보험자_보험사.pdf' 로 저장합니다.
+ *    · 폴더가 없으면 루트에 새로 만듭니다. 고객 폴더 안에 있는 이름이 같은 폴더는 쓰지 않습니다.
+ *    · 같은 이름 파일이 있으면 그 파일을 휴지통으로 보내고 새 내용으로 다시 만듭니다(재저장).
+ *    · 업로드는 락(LockService) 밖에서 처리해 시트 저장이 밀리지 않습니다.
+ *    · 처음 이 코드로 재배포할 때 Drive 권한 승인 창이 한 번 더 뜽니다.
  *
  *  ★ v1.8.0 개인정보 보호 ★
  *    주민등록번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명은
@@ -38,7 +47,11 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.8.1';
+var VERSION = '1.9.0';
+
+var DRIVE_FOLDER = '보험금 청구';            // PDF 보관함 폴더 이름 (v1.9.0)
+var DRIVE_FOLDER_PROP = 'CLAIM_PDF_FOLDER_ID';
+var MAX_PDF_BASE64 = 32 * 1024 * 1024;      // base64 글자 수 상한 (문서 한도 50MB 에 여유를 둔 값)
 
 var ENC_COL = '암호화데이터';
 var HASH_COL = '식별해시';
@@ -474,6 +487,95 @@ function writeEncRows_(name, list) {
   return n;
 }
 
+/* ---------------- 드라이브 보관함 (v1.9.0) ----------------
+   앱이 만든 잠금 PDF 를 「보험금 청구」 폴더에 저장한다.
+   · 내 드라이브 바로 아래(루트)의 같은 이름 폴더만 쓴다 — 고객별 폴더 안에 있는
+     이름이 같은 폴더(예: '전성희(231019)-우화정/보험금 청구')를 잘못 고르지 않도록.
+   · 없으면 루트에 새로 만든다. 폴더 ID 는 스크립트 속성에 기억해 다음부터 바로 찾는다. */
+function claimPdfFolder_(name) {
+  var folderName = str_(name) || DRIVE_FOLDER;
+  var props = PropertiesService.getScriptProperties();
+  var cached = props.getProperty(DRIVE_FOLDER_PROP);
+  if (cached) {
+    try {
+      var f = DriveApp.getFolderById(cached);
+      if (f && !f.isTrashed() && f.getName() === folderName) return f;
+    } catch (x) { /* 지워졌으면 아래에서 다시 찾는다 */ }
+  }
+  var rootId = DriveApp.getRootFolder().getId();
+  var it = DriveApp.getFoldersByName(folderName);
+  while (it.hasNext()) {
+    var cand = it.next();
+    if (cand.isTrashed()) continue;
+    var atRoot = false;
+    var parents = cand.getParents();
+    while (parents.hasNext()) {
+      if (parents.next().getId() === rootId) { atRoot = true; break; }
+    }
+    if (atRoot) {
+      props.setProperty(DRIVE_FOLDER_PROP, cand.getId());
+      return cand;
+    }
+  }
+  var made = DriveApp.createFolder(folderName);
+  props.setProperty(DRIVE_FOLDER_PROP, made.getId());
+  return made;
+}
+
+/* 파일 이름에 쓸 수 없는 글자를 지운다 — 앱이 이미 정리해 보내지만 한 번 더 막는다 */
+function safeFileName_(v) {
+  var s = str_(v).replace(/[\\\/:*?"<>|\r\n\t]+/g, '').replace(/\s+/g, ' ').trim();
+  if (s.length > 120) s = s.slice(0, 120);
+  return s;
+}
+
+/* POST {action:'savePdf', name, base64, mimeType, folder, overwrite}
+   → 드라이브 「보험금 청구」 폴더에 저장하고 파일 ID·열기 링크를 돌려준다. */
+function savePdf_(b) {
+  var name = safeFileName_(b && b.name);
+  if (!name) return { ok: false, error: '파일 이름이 없습니다.' };
+  if (name.slice(-4).toLowerCase() !== '.pdf') name += '.pdf';
+  var b64 = String((b && b.base64) || '').replace(/^data:[^,]*,/, '');
+  if (!b64) return { ok: false, error: 'PDF 데이터가 없습니다.' };
+  if (b64.length > MAX_PDF_BASE64) {
+    return { ok: false, error: 'PDF가 너무 큽니다(' + Math.round(b64.length * 0.75 / 1048576) + 'MB) — 24MB 이하로 나눠 주세요.' };
+  }
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(b64);
+  } catch (x) {
+    return { ok: false, error: 'PDF 데이터를 읽지 못했습니다: ' + x };
+  }
+  if (!bytes || !bytes.length) return { ok: false, error: 'PDF 데이터가 비어 있습니다.' };
+  if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== '%PDF') {
+    return { ok: false, error: 'PDF 파일이 아닙니다.' };
+  }
+
+  var folder = claimPdfFolder_(b && b.folder);
+  var blob = Utilities.newBlob(bytes, (b && b.mimeType) || 'application/pdf', name);
+
+  /* 같은 이름 파일이 있으면 휴지통으로 보내고 새 내용으로 다시 만든다.
+     (DriveApp 의 setContent·replace 는 글자만 지원해 바이너리 PDF 를 깨뜨린다) */
+  var replaced = false;
+  var olds = [];
+  var it0 = folder.getFilesByName(name);
+  while (it0.hasNext()) olds.push(it0.next());
+  if (olds.length && b && b.overwrite === false) {
+    return { ok: false, error: '같은 이름의 파일이 이미 있습니다.' };
+  }
+  olds.forEach(function (f0) {
+    try { f0.setTrashed(true); replaced = true; } catch (x) { /* 지울 수 없으면 그냥 새로 만든다 */ }
+  });
+
+  var file = folder.createFile(blob);
+  return {
+    ok: true, app: 'claimmate-sheet', version: VERSION,
+    fileId: file.getId(), url: file.getUrl(), name: file.getName(),
+    folder: folder.getName(), folderId: folder.getId(),
+    size: bytes.length, replaced: replaced, at: nowDates_().stamp
+  };
+}
+
 /* ---------------- 웹앱 ---------------- */
 function doGet(e) {
   var p = (e && e.parameter) || {};
@@ -530,11 +632,23 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  // 본문을 락 밖에서 먼저 읽는다 — 드라이브 업로드(v1.9.0)는 시트 락과 상관없이 처리해야
+  //   수 MB 전송이 끝날 때까지 다른 저장이 기다리지 않는다.
+  var body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { body = {}; }
+  var action0 = body.action || '';
+
+  if (action0 === 'savePdf') {
+    try {
+      return json_(savePdf_(body));
+    } catch (err) {
+      return json_({ ok: false, error: String(err) });
+    }
+  }
+
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var body = {};
-    try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { body = {}; }
     var action = body.action || '';
 
     if (action === 'saveClaim') return json_(saveClaim_(body));

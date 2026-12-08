@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.7)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.13.0)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -34,6 +34,10 @@
               진행상태·진행메모를 모두 🔒 표시 + AES-256 암호문으로만 저장 (Apps Script 재배포 불필요)
    - v1.12.9: 청구이력 시트의 사고일은 가리지 않는다 — 시트 F열에 항상 YYYY-MM-DD 숫자로 남기고
               (암호문에도 함께 담아 둠), 일괄 암호화가 예전에 🔒 로 가려 둔 사고일도 숫자로 되돌린다
+   - v1.13.0: PDF 열기 비밀번호(기본 552300) + 구글 드라이브 자동 저장 — 드라이브 보관용 잠금본을
+              브라우저 안에서만 만들어(외부 전송 없음, 팩스·공유용은 예전처럼 평문) 발행하면
+              드라이브 '보험금 청구' 폴더에 YYYYMMDD_피보험자_보험사.pdf(사고일 기준)로 올린다.
+              설정에서 비밀번호를 바꿀 수 있다(기본은 항상 552300)
    ============================================================ */
 (function () {
   'use strict';
@@ -45,7 +49,9 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.9';
+  const APP_VERSION = '1.13.0';
+  const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
+  const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -65,7 +71,11 @@
     customers: [],
     selectedId: null,
     master: null,          // 잠금 해제 시에만 메모리에 보관
-    settings: { appsUrl: '', sheetUrl: '', sheetAuto: true, canary: '', repo: 'preceo/insurance-claim-app' },
+    settings: {
+      appsUrl: '', sheetUrl: '', sheetAuto: true, canary: '', repo: 'preceo/insurance-claim-app',
+      pdfPw: DEFAULT_PDF_PW,   // 드라이브 보관용 PDF 열기 비밀번호 (v1.13.0)
+      driveAuto: true          // 발행하면 드라이브에도 자동 저장 (v1.13.0)
+    },
     claims: {},            // 그룹별 선택값
     signature: null,       // PNG dataURL (피보험자)
     signature2: null,      // PNG dataURL (보험수익자 별도 서명)
@@ -502,6 +512,8 @@
       // v1.5 이전 설정에 웹앱 URL이 있으면 그대로 이어받는다
       if (!state.settings.sheetUrl && state.settings.appsUrl) state.settings.sheetUrl = state.settings.appsUrl;
       if (typeof state.settings.sheetAuto !== 'boolean') state.settings.sheetAuto = true;
+      if (!String(state.settings.pdfPw || '').trim()) state.settings.pdfPw = DEFAULT_PDF_PW;
+      if (typeof state.settings.driveAuto !== 'boolean') state.settings.driveAuto = true;
     },
     saveSettings() {
       localStorage.setItem(LS_SETTINGS, JSON.stringify(state.settings));
@@ -646,6 +658,15 @@
     async ping() { return this.jsonp({ action: 'ping' }); },
     async customers() { return this.jsonp({ action: 'customers' }); },
     async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); },
+    // 드라이브 보관함 저장 (v1.13.0) — 잠금 PDF(base64)를 Apps Script 로 보내 ‘보험금 청구’ 폴더에 저장
+    async savePdf(b) {
+      return this.post({
+        action: 'savePdf',
+        name: b.name, base64: b.base64, mimeType: b.mimeType || 'application/pdf',
+        folder: b.folder || DRIVE_FOLDER, overwrite: b.overwrite !== false,
+        customer: b.customer || '', insurer: b.insurer || '', locked: !!b.locked
+      });
+    },
     // POST가 막히는 환경을 위한 GET 저장 경로 (v1.12.0 — 값은 마스킹 + 암호문, 원문 없음)
     async saveClaimGet(b) {
       return this.jsonp({
@@ -4523,10 +4544,70 @@
       }
     }
 
-    const bytes = await doc.save();
-    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const plainBytes = await doc.save();
+    const blob = new Blob([plainBytes], { type: 'application/pdf' });
     const baseName = '보험금청구서_' + tpl.insurer + '_' + cust.name + '_' + writeDate.join('') + '.pdf';
-    return { blob, name: safeFile(baseName), pages: doc.getPageCount(), bytes: bytes.length };
+    const driveName = safeFile(claimFileBase(cust, tpl) + '.pdf');
+
+    /* v1.13.0 — 드라이브 보관용 잠금본.
+       📤 팩스·공유용은 예전처럼 비밀번호 없는 평문 그대로 두고,
+       ☁️ 드라이브 저장·🔒 잠금 저장에는 열기 비밀번호를 건 PDF를 따로 만든다.
+       암호화는 pdf-lib 로 만든 바이트에 브라우저 안에서만 건다(외부 전송 없음).
+       원본 구조·글꼴·서명은 그대로 두고 암호화만 더하는 방식(RC4-128, PDF 표준 /V 2 /R 3)이다. */
+    let lockBlob = null;
+    let lockName = '';
+    const pdfPw = pdfPassword();
+    if (pdfPw && window.PDFEncryptLite) {
+      try {
+        const lockBytes = await PDFEncryptLite.encryptPDF(plainBytes, pdfPw, {
+          ownerPassword: pdfPw + '#cm',
+          allowPrinting: true,
+          allowFillingForms: true,
+          allowCopying: false,
+          allowModifying: false
+        });
+        lockBlob = new Blob([lockBytes], { type: 'application/pdf' });
+        lockName = driveName;
+      } catch (e) {
+        console.warn('PDF 잠금에 실패했습니다 — 이번에는 평문으로 저장합니다.', e);
+        lockBlob = null;
+        lockName = '';
+      }
+    }
+    return {
+      blob, name: safeFile(baseName), pages: doc.getPageCount(), bytes: plainBytes.length,
+      lockBlob, lockName, driveName, pdfPw: lockBlob ? pdfPw : ''
+    };
+  }
+
+  /* ---------------- PDF 열기 비밀번호 · 드라이브 저장 (v1.13.0) ---------------- */
+  /* 열기 비밀번호는 기기 설정값을 쓰되 비어 있으면 항상 기본값 552300 */
+  function pdfPassword() {
+    const p = String((state.settings && state.settings.pdfPw) || DEFAULT_PDF_PW).replace(/\s+/g, '');
+    return p || DEFAULT_PDF_PW;
+  }
+
+  /* 드라이브 보관 파일명: YYYYMMDD_피보험자이름_보험사.pdf — 날짜는 사고일, 없으면 오늘 (v1.13.0) */
+  function claimFileBase(cust, tpl) {
+    const el = $('#fAccidentDate');
+    const acc = digitsOnly(normDateKeep(el ? el.value : ''));
+    const ymd = acc.length >= 8 ? acc.slice(0, 8) : digitsOnly(todayISO());
+    const name = String((cust && cust.name) || '고객').trim();
+    const ins = String((tpl && (tpl.shortName || tpl.insurer)) || '보험사').trim();
+    return ymd + '_' + name + '_' + ins;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const s = String(fr.result || '');
+        const i = s.indexOf(',');
+        resolve(i >= 0 ? s.slice(i + 1) : s);
+      };
+      fr.onerror = () => reject(fr.error || new Error('PDF 파일을 읽지 못했습니다.'));
+      fr.readAsDataURL(blob);
+    });
   }
 
   /* ---------------- 발행 ---------------- */
@@ -4591,6 +4672,10 @@
         }
         updateCardSheetButtons();
       }
+      // v1.13.0 — 드라이브 ‘보험금 청구’ 폴더에도 잠금본을 자동으로 올린다
+      if (sheetConnected() && state.settings.driveAuto !== false) {
+        for (let i = 0; i < made.length; i++) await uploadResultToDrive(i, null);
+      }
     } catch (e) {
       console.error(e);
       toast('생성 실패: ' + (e.message || e));
@@ -4643,11 +4728,19 @@
           : '') +
         '<div class="res-actions">' +
           '<a class="btn btn-primary btn-sm" href="' + r.url + '" download="' + esc(r.name) + '">⬇️ 다운로드</a>' +
+          (r.lockBlob ? '<button class="btn btn-ghost btn-sm" data-act="lock" data-i="' + i + '">🔒 잠금 저장</button>' : '') +
           '<button class="btn btn-ghost btn-sm" data-act="preview" data-i="' + i + '">👁 미리보기</button>' +
           '<button class="btn btn-ghost btn-sm" data-act="share" data-i="' + i + '">📤 공유(모바일팩스)</button>' +
+          '<button class="btn btn-ghost btn-sm' + (r.drive && r.drive.ok ? ' is-on' : '') + '" data-act="drive" data-i="' + i + '">' +
+            (r.drive && r.drive.ok ? '✅ 드라이브 저장됨' : '☁️ 드라이브 저장') + '</button>' +
           '<button class="btn btn-ghost btn-sm' + (saved ? ' is-on' : '') + '" data-act="sheet" data-i="' + i + '">' +
             (saved ? '✅ 시트 저장됨' : '☁️ 시트에 기록 저장') + '</button>' +
-        '</div>';
+        '</div>' +
+        (r.drive && r.drive.ok
+          ? '<div class="res-drive">' + esc(driveSavedText(r)) +
+              (r.drive.url ? ' · <a href="' + esc(r.drive.url) + '" target="_blank" rel="noopener">드라이브에서 열기</a>' : '') +
+            '</div>'
+          : '');
       wrap.appendChild(card);
     });
     const dl = $('#btnDownload');
@@ -4664,8 +4757,13 @@
       $('#btnShare').textContent = '📤 공유(모바일팩스)';
     }
     if ($('#btnDrive')) $('#btnDrive').classList.toggle('hidden', multi);
-    $('#driveStatus').textContent = '';
+    if ($('#btnSheetSave')) $('#btnSheetSave').classList.toggle('hidden', multi);
+    if ($('#btnLockSave')) $('#btnLockSave').classList.toggle('hidden', multi || !(list[0] && list[0].lockBlob));
+    if ($('#driveStatus')) $('#driveStatus').textContent = '';
+    if ($('#pdfPwNote')) $('#pdfPwNote').textContent = '☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 ' + pdfPassword() +
+      ' 로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.';
     updateCardSheetButtons();
+    updateCardDriveButtons();
   }
 
   /* 카드별 [시트에 기록 저장] 버튼을 저장 상태에 맞춘다 */
@@ -4705,6 +4803,132 @@
       saveResultAt(i);
       toast('이 화면에서는 바로 공유가 안 됩니다. PDF를 이 기기에 저장했으니 모바일팩스 앱에서 파일을 골라 보내세요.', 4600);
     }
+  }
+
+  /* ---------------- 카드별 [🔒 잠금 저장] · [☁️ 드라이브 저장] (v1.13.0) ---------------- */
+  /* 잠금본(열기 비밀번호가 걸린 PDF)을 이 기기에 저장 */
+  function saveLockedAt(i) {
+    const r = state.results[i];
+    if (!r) return;
+    if (!r.lockBlob) { toast('이 PDF에는 잠금본이 없습니다. 설정에서 PDF 비밀번호를 확인하세요.', 3200); return; }
+    const url = URL.createObjectURL(r.lockBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = r.lockName || r.driveName || r.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('잠금본을 저장했습니다. 열기 비밀번호는 ' + (r.pdfPw || pdfPassword()) + ' 입니다.', 3600);
+  }
+
+  function driveSavedText(r) {
+    if (!r || !r.drive || !r.drive.ok) return '';
+    return (r.drive.replaced ? '✅ 드라이브 저장됨 (갱신) · ' : '✅ 드라이브 저장됨 · ') + (r.drive.name || '');
+  }
+
+  /* 그 보험사 PDF(잠금본)를 드라이브 ‘보험금 청구’ 폴더에 올린다. 이미 있으면 같은 이름 파일을 갱신한다. */
+  async function uploadResultToDrive(i, btn) {
+    const r = state.results[i];
+    if (!r) return null;
+    const name = (r.tpl && (r.tpl.shortName || r.tpl.insurer)) || '보험사';
+    if (!sheetConnected()) {
+      toast('☁️ 구글 시트(Apps Script)를 먼저 연결해야 드라이브에도 저장합니다. 같은 주소를 씁니다.', 4200);
+      openSheetModal();
+      return null;
+    }
+    if (!r.lockBlob && !r.blob) { toast('먼저 청구서를 만드세요.'); return null; }
+    const blob = r.lockBlob || r.blob;
+    const fileName = r.driveName || r.lockName || r.name;
+    if (btn && btn.tagName !== 'A') { btn.disabled = true; btn.textContent = '⏳ 올리는 중…'; }
+    const st = $('#driveStatus');
+    if (st) st.textContent = '☁️ 드라이브 ‘' + DRIVE_FOLDER + '’ 폴더에 올리는 중… ' + fileName;
+    try {
+      const base64 = await blobToBase64(blob);
+      const res = await api.savePdf({
+        name: fileName,
+        base64: base64,
+        customer: (r.rec && r.rec.customerName) || (currentCustomer() || {}).name || '',
+        insurer: name,
+        locked: !!r.lockBlob
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || '드라이브 저장 실패');
+      r.drive = {
+        ok: true, name: res.name || fileName, url: res.url || '', fileId: res.fileId || '',
+        replaced: !!res.replaced, at: new Date().toISOString()
+      };
+      if (st) {
+        st.innerHTML = (r.drive.replaced
+          ? '✅ 드라이브 ‘' + esc(DRIVE_FOLDER) + '’ 폴더의 같은 이름 파일을 갱신했습니다'
+          : '✅ 드라이브 ‘' + esc(DRIVE_FOLDER) + '’ 폴더에 저장했습니다') +
+          (r.drive.url ? ' · <a href="' + esc(r.drive.url) + '" target="_blank" rel="noopener">' + esc(r.drive.name) + '</a>' : '') +
+          (r.lockBlob ? ' · 🔒 열기 비밀번호 ' + esc(r.pdfPw || pdfPassword()) : ' (평문)');
+      }
+      toast('드라이브에 저장했습니다. (' + name + ')', 2600);
+      return res;
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      const needRedeploy = /알 수 없는 요청|savePdf/i.test(msg);
+      if (st) st.innerHTML = '⚠️ 드라이브 저장 실패 · ' + esc(needRedeploy
+        ? 'Apps Script가 savePdf를 모릅니다 — v1.9.0 코드로 다시 배포해야 드라이브 저장이 됩니다. (☁️ 시트 설정의 안내 참고)'
+        : msg + ' (인터넷·Apps Script 배포 설정을 확인하세요)');
+      toast(needRedeploy ? '드라이브 저장은 Apps Script v1.9.0 재배포 뒤에 됩니다.' : '드라이브 저장에 실패했습니다.', 4400);
+      return null;
+    } finally {
+      if (btn && btn.tagName !== 'A') btn.disabled = false;
+      updateCardDriveButtons();
+    }
+  }
+
+  /* 카드별 [드라이브 저장] 버튼 상태 */
+  function updateCardDriveButtons() {
+    const wrap = $('#resultCards');
+    if (wrap) {
+      $$('[data-act="drive"]', wrap).forEach((btn) => {
+        const r = state.results[Number(btn.dataset.i)];
+        if (!r) return;
+        const saved = !!(r.drive && r.drive.ok);
+        btn.textContent = saved ? '✅ 드라이브 저장됨' : '☁️ 드라이브 저장';
+        btn.classList.toggle('is-on', saved);
+        btn.disabled = false;
+        const card = btn.closest('.res-card');
+        if (card) {
+          let note = card.querySelector('.res-drive');
+          if (saved) {
+            if (!note) { note = document.createElement('div'); note.className = 'res-drive'; card.appendChild(note); }
+            note.innerHTML = esc(driveSavedText(r)) +
+              (r.drive.url ? ' · <a href="' + esc(r.drive.url) + '" target="_blank" rel="noopener">드라이브에서 열기</a>' : '');
+          } else if (note) {
+            note.remove();
+          }
+        }
+      });
+    }
+    const b = $('#btnDrive');
+    if (b) {
+      const r = state.results[0];
+      const saved = !!(r && r.drive && r.drive.ok);
+      b.textContent = saved ? '✅ 드라이브 저장됨 (다시 저장)' : '☁️ 드라이브 저장';
+      b.classList.toggle('is-on', saved);
+    }
+    const lb = $('#btnLockSave');
+    if (lb) {
+      const r = state.results[0];
+      lb.classList.toggle('hidden', !(r && r.lockBlob));
+    }
+    const nb = $('#pdfPwNote');
+    if (nb) {
+      nb.textContent = '☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 ' + pdfPassword() +
+        ' 로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.';
+    }
+  }
+
+  /* 발행 화면 하단 [☁️ 드라이브 저장] — 아직 올리지 않은 보험사만 올린다 */
+  async function saveCurrentToDrive() {
+    if (!state.results.length) { toast('먼저 청구서를 만드세요.'); return; }
+    const pending = state.results.map((r, i) => ({ r: r, i: i })).filter((o) => !(o.r.drive && o.r.drive.ok));
+    const list = pending.length ? pending : [{ r: state.results[0], i: 0 }];   // 모두 올렸으면 첫 보험사 다시 저장(갱신)
+    for (let k = 0; k < list.length; k++) await uploadResultToDrive(list[k].i, $('#btnDrive'));
   }
 
   /* 카드별 [시트에 기록 저장] — 그 보험사 건만 저장 */
@@ -5161,6 +5385,13 @@
   /* ---------------- 설정 ---------------- */
   async function openSettings() {
     $('#sMaster').value = '';
+    if ($('#sPdfPw')) $('#sPdfPw').value = pdfPassword();
+    if ($('#sDriveAuto')) $('#sDriveAuto').checked = state.settings.driveAuto !== false;
+    if ($('#setDriveStatus')) {
+      $('#setDriveStatus').textContent = sheetConnected()
+        ? '연결된 시트 스크립트로 드라이브 ‘' + DRIVE_FOLDER + '’ 폴더에 잠금 PDF(열기 비밀번호 ' + pdfPassword() + ')를 저장합니다'
+        : '☁️ 구글 시트(Apps Script)를 먼저 연결해야 드라이브에도 저장합니다';
+    }
     $('#settingsRepo').textContent = 'github.com/preceo/insurance-claim-app';
     $('#setSheetStatus').textContent = sheetConnected()
       ? '연결됨 · 발행할 때마다 고객정보·청구이력이 자동 기록됩니다.'
@@ -5169,6 +5400,13 @@
   }
   async function saveSettings() {
     const newPass = $('#sMaster').value;
+    if ($('#sPdfPw')) {
+      const pw = String($('#sPdfPw').value || '').replace(/\s+/g, '');
+      state.settings.pdfPw = pw || DEFAULT_PDF_PW;
+      if ($('#sDriveAuto')) state.settings.driveAuto = !!$('#sDriveAuto').checked;
+      store.saveSettings();
+      updateCardDriveButtons();
+    }
     if (newPass) {
       if (!isUnlocked()) {
         if (!verifyMaster(newPass)) { toast('기존 비밀번호가 아닙니다. 먼저 잠금을 해제하세요.'); return; }
@@ -5497,7 +5735,9 @@
     }
 
     $('#btnGenerate').addEventListener('click', generate);
-    $('#btnDrive').addEventListener('click', saveCurrentClaim);
+    $('#btnDrive').addEventListener('click', saveCurrentToDrive);
+    if ($('#btnSheetSave')) $('#btnSheetSave').addEventListener('click', saveCurrentClaim);
+    if ($('#btnLockSave')) $('#btnLockSave').addEventListener('click', () => saveLockedAt(0));
     $('#btnShare').addEventListener('click', sharePdf);
     $('#btnFaxCopy').addEventListener('click', copyFax);
     $('#btnPreview').addEventListener('click', () => {
@@ -5521,6 +5761,10 @@
         shareResultAt(i);
       } else if (btn.dataset.act === 'sheet') {
         saveResultToSheetAt(i, btn);
+      } else if (btn.dataset.act === 'drive') {
+        uploadResultToDrive(i, btn);
+      } else if (btn.dataset.act === 'lock') {
+        saveLockedAt(i);
       } else if (btn.dataset.act === 'fax') {
         const fax = (r.tpl && r.tpl.fax) || '';
         if (!fax) return;
