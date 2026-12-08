@@ -105,7 +105,7 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
   - `tests/claimmate_date_norm_e2e.py` **31건** — 영문 요일·점/슬래시 값이 사고일 칸에서 `YYYY-MM-DD` 로 나가는지.
   - `tests/claimmate_script_unit.py` **59건** — 실제 `apps_script.gs`(v1.8.0)가 v1.12.9 모양 요청에서 사고일을 숫자로 저장하는지.
   - 기존 테스트 전부 통과: `claimmate_family_e2e.py` 77 · `claimmate_doccheck_e2e.py` 67 · `claimmate_phone_format_e2e.py` 53 · `claimmate_samsung_recipient_e2e.py` 27 · `claimmate_photo_e2e.py` 13 · `claimmate_pdf_v1122_e2e.py` 19.
-- **라이브 확인**: `tests/claimmate_live_v1129.py` — 라이브 코드 그대로에서 버전·`app.js?v=1.12.9`, 청구 저장 POST 사고일 `2026-12-09` 숫자, 가려 둔 사고일 복구까지 확인(결과는 아래 커밋 참고). 캡처: `/workspace/claimmate-date-v1.12.9/`.
+- **라이브 확인**: `tests/claimmate_live_v1129.py` **22건 통과** — 라이브 코드 그대로에서 버전 표시·`app.js?v=1.12.9`, `maskedHistoryFields`·`historyEncryptionOf` 의 사고일이 숫자인지(나머지 칸 `🔒`), 청구 저장 POST·가짜 시트 행의 사고일이 `2026-12-09` 인지, 일괄 암호화가 평문 행 사고일은 숫자로 남기고 **가려 둔 사고일(`🔒`)은 `2026-12-03` 으로 복구**하는지, 시트 모달·확인창 안내 문구까지 확인했습니다. 캡처: `/workspace/claimmate-date-v1.12.9/01_라이브_버전_v1.12.9.png` ~ `04_일괄암호화_완료_사고일_숫자.png`.
 
 
 ## v1.12.8 변경 (2026-12-08, 사고일·접수일을 YYYY-MM-DD 로)
