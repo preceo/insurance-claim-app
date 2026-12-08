@@ -102,7 +102,7 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
   - `tests/claimmate_script_unit.py` **57건**(기존 48 + 9) — 실제 `apps_script.gs`(v1.8.0)에 v1.12.7 모양 요청을 돌려 이름·날짜만 남는지, 동명이인 안전성까지 확인.
   - 기존 테스트 전부 통과: `claimmate_family_e2e.py` 77 · `claimmate_doccheck_e2e.py` 67 · `claimmate_photo_e2e.py` 13 · `claimmate_phone_format_e2e.py` 53 · `claimmate_samsung_recipient_e2e.py` 27 · `claimmate_pdf_v1122_e2e.py` 19.
   - (v1.12.6 까지의 기대값 중 ‘부분 마스킹(800101-1******)’을 확인하던 검사는 새 기준(빈 칸·`🔒`)으로 바꿨습니다.)
-- **라이브 확인**: 아래 ‘라이브 확인’ 절 참조.
+- **라이브 확인**: `tests/claimmate_live_v1127.py` **15건 통과** — 라이브(GitHub Pages v1.12.7)에 올라간 코드 그대로에서 버전 표시·`app.js?v=1.12.7`, 고객 저장 POST(평문 없음·주민/전화 빈 칸·주소/은행/계좌 `🔒`), 평문 행 일괄 암호화(보험사·치료구분·사고일·진행상태·진행메모까지 `🔒`, 암호문 복원), 잠금 상태 `잠금 해제 필요` 까지 확인했습니다. 캡처: `/workspace/claimmate-encrypt-v1.12.7/01_라이브_버전_v1.12.7.png` ~ `05_잠금상태_시트목록.png`.
 
 ## v1.12.6 변경 (2026-12-08, 청구서 전화번호 하이픈 표기)
 
