@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.12.8" />
+<link rel="stylesheet" href="styles.css?v=1.12.9" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -555,7 +555,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.12.8 · 손해보험 11개사 · 청구서 연락처 하이픈 표기 · 시트는 이름만 남기고 전부 암호화(AES-256) · 시트 평문 복원(일괄 복호화) · 사고일·접수일 YYYY-MM-DD 정규화 · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.12.9 · 손해보험 11개사 · 청구서 연락처 하이픈 표기 · 시트는 이름·날짜만 남기고 전부 암호화(AES-256) · 청구이력 사고일은 YYYY-MM-DD 숫자로 유지 · 시트 평문 복원(일괄 복호화) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -591,7 +591,7 @@
         <strong>🔒 개인정보 암호화</strong>
         <span class="badge-enc">AES-256</span>
       </div>
-      <p class="mini-note">이름(고객정보는 이름·가족대표)만 시트에 남기고, 주민등록번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·사고일·병원명·진단명·진행상태·진행메모는 <b>🔒 표시 + 암호문(암호화데이터 열)</b>으로만 저장합니다. 원문은 이 기기의 마스터 비밀번호로만 열립니다.</p>
+      <p class="mini-note">이름(고객정보는 이름·가족대표)과 날짜(접수일시·사고일)만 시트에 남기고, 주민등록번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·병원명·진단명·진행상태·진행메모는 <b>🔒 표시 + 암호문(암호화데이터 열)</b>으로만 저장합니다. 사고일은 <b>2026-12-07</b> 같은 숫자로 시트에 남습니다. 원문은 이 기기의 마스터 비밀번호로만 열립니다.</p>
       <div class="row-btns">
         <button id="shMigrate" class="btn btn-ghost btn-sm">🔒 기존 시트 평문 일괄 암호화</button>
         <button id="shDecrypt" class="btn btn-ghost btn-sm">🔓 기존 시트 평문 복원 (일괄 복호화)</button>
@@ -700,7 +700,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.12.8"></script>
-<script src="app.js?v=1.12.8"></script>
+<script src="crop.js?v=1.12.9"></script>
+<script src="app.js?v=1.12.9"></script>
 </body>
 </html>

@@ -32,6 +32,8 @@
    - v1.12.7: 시트 암호화 범위 확대 — 이름(고객정보: 이름·가족대표 / 청구이력: 이름) 말고는
               주민번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·사고일·병원명·진단명·
               진행상태·진행메모를 모두 🔒 표시 + AES-256 암호문으로만 저장 (Apps Script 재배포 불필요)
+   - v1.12.9: 청구이력 시트의 사고일은 가리지 않는다 — 시트 F열에 항상 YYYY-MM-DD 숫자로 남기고
+              (암호문에도 함께 담아 둠), 일괄 암호화가 예전에 🔒 로 가려 둔 사고일도 숫자로 되돌린다
    ============================================================ */
 (function () {
   'use strict';
@@ -43,7 +45,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.8';
+  const APP_VERSION = '1.12.9';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -273,12 +275,14 @@
     return crypt.dec(state.settings.canary, pass) === CANARY_TEXT;
   }
 
-  /* ---------------- 시트 개인정보 마스킹 · 암호화 (v1.12.0 → v1.12.7) --------------
-     시트에는 '이름' 말고는 원문을 남기지 않는다 (v1.12.7 에서 범위를 넓혔다).
+  /* ---------------- 시트 개인정보 마스킹 · 암호화 (v1.12.0 → v1.12.9) --------------
+     시트에는 '이름'과 날짜(사고일 포함) 말고는 원문을 남기지 않는다 (v1.12.7 에서 범위를 넓혔다).
        · 고객정보 탭 — 남기는 칸: 이름 · 가족대표 · 등록일·수정일(날짜) · 식별해시 · 암호화데이터
          가리는 칸: 주민등록번호·전화번호(빈 칸), 주소·직업·은행명·계좌번호·메모('🔒 암호화됨')
-       · 청구이력 탭 — 남기는 칸: 이름 · 접수일자·등록시각(날짜/시각) · 암호화데이터
-         가리는 칸: 주민등록번호(빈 칸), 보험사·치료구분·사고일·병원명·진단명·메모·진행상태·진행메모('🔒 암호화됨')
+       · 청구이력 탭 — 남기는 칸: 이름 · 접수일자·등록시각(날짜/시각) · 사고일(YYYY-MM-DD) · 암호화데이터
+         가리는 칸: 주민등록번호(빈 칸), 보험사·치료구분·병원명·진단명·메모·진행상태·진행메모('🔒 암호화됨')
+       · 사고일(v1.12.9)  시트 F열에 'YYYY-MM-DD' 숫자로 남긴다(사용자 결정). 암호문에도 함께 담아 두어
+                          잠금 해제 후 목록·재청구에서 그대로 복원되고, 예전에 🔒 로 가려 둔 행도 되돌릴 수 있다.
        · 암호화데이터 열  위 원문 전부를 AES-256(마스터 비밀번호)으로 암호화한 JSON 문자열 (v: 2)
        · 식별해시 열      같은 고객 행을 다시 찾기 위한 HMAC-SHA256(주민+전화, 마스터) 앞 32자
                           (되돌릴 수 없어 원문을 알아낼 수 없음)
@@ -287,13 +291,14 @@
      같은 사람은 식별해시(또는 기억해 둔 행 번호)로 찾는다.
      복호화 키는 이 기기의 마스터 비밀번호뿐이라, 시트나 웹앱 URL이 새도 원문은 읽히 않는다. */
   const MASK_TEXT = '🔒 암호화됨';
-  const ENC_SCHEME = 2;              // 2 = v1.12.7 기준(이름 말고 전부 암호화)
+  const ENC_SCHEME = 2;              // 2 = v1.12.7 기준(이름·날짜 말고 전부 암호화. 사고일은 v1.12.9 부터 숫자로 남김)
   const SHEET_ENC_FIELDS = ['rrn', 'phone', 'address', 'job', 'bank', 'account', 'memo',
     'hospital', 'diagnosis', 'insurer', 'treatType', 'accidentDate', 'status', 'statusMemo'];
   // 시트에 원문이 남으면 안 되는 칸 (이름·날짜 말고 전부)
+  // 사고일은 v1.12.9 부터 시트 칸에 'YYYY-MM-DD' 로 남기므로 여기에 넣지 않는다(넣으면 매번 '평문 행'으로 잡힌다)
   const SENSITIVE_COLS = {
     customers: ['rrn', 'rrnText', 'phone', 'address', 'job', 'bank', 'account', 'memo'],
-    history: ['rrn', 'rrnText', 'insurer', 'treatType', 'accidentDate', 'hospital', 'diagnosis',
+    history: ['rrn', 'rrnText', 'insurer', 'treatType', 'hospital', 'diagnosis',
       'memo', 'status', 'statusMemo']
   };
 
@@ -344,14 +349,15 @@
       memo: maskSheetText(o.memo)
     };
   }
-  /* 청구이력 표시값 — 보험사·치료구분·사고일·진행상태·진행메모까지 가린다 */
+  /* 청구이력 표시값 — 보험사·치료구분·진행상태·진행메모까지 가린다.
+     사고일만은 가리지 않고 'YYYY-MM-DD' 숫자로 시트에 남긴다 (v1.12.9) */
   function maskedHistoryFields(p) {
     const o = p || {};
     return {
       rrn: '',
       insurer: maskSheetText(o.insurer),
       treatType: maskSheetText(o.treatType),
-      accidentDate: maskSheetText(o.accidentDate),
+      accidentDate: normDateKeep(o.accidentDate),
       hospital: maskSheetText(o.hospital),
       diagnosis: maskSheetText(o.diagnosis),
       memo: maskSheetText(o.memo),
@@ -426,7 +432,7 @@
     };
   }
 
-  /* 이 행을 새 기준(이름 말고 전부 암호화)으로 다시 암호화해야 하는가
+  /* 이 행을 새 기준(이름·날짜 말고 전부 암호화)으로 다시 암호화해야 하는가
      · 암호문이 없고 원문 칸이 남아 있으면 대상
      · 암호문이 v1.12.6 이하 기준(v 마커 없음)이면 대상
      · 암호키가 달라 못 푸는 행은 건드리지 않는다 */
@@ -446,7 +452,16 @@
     return cols.some(stillOpen);
   }
   function sheetRowIsPlain(c) { return encNeedsUpgrade(c, 'customers'); }    // 이름은 v1.12.0 부터 쓰던 이름
-  function historyRowIsPlain(h) { return encNeedsUpgrade(h, 'history'); }
+  /* v1.12.7~1.12.8 에서 🔒 로 가려 둔 사고일 — 암호문에 날짜가 있으면 시트 칸을 숫자로 되돌린다 (v1.12.9) */
+  function historyDateHidden(o) {
+    const row = o || {};
+    if (!isMaskText(row.accidentDate)) return false;
+    const enc = String(row.enc || '').trim();
+    if (!enc || !state.master) return false;
+    const p = decSheetData(enc);
+    return !!(p && normDateKeep(p.accidentDate));
+  }
+  function historyRowIsPlain(h) { return encNeedsUpgrade(h, 'history') || historyDateHidden(h); }
 
   /* 시트 스크립트 버전 — v1.8.0 미만은 암호화 열을 모르므로 시트 저장을 막는다 */
   function versionAtLeast(v, min) {
@@ -865,10 +880,11 @@
     catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
   }
 
-  /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0 → v1.12.7 기준으로 확대) --------------
-     시트에 쌓인 행을 모두 읽어 '이름 말고 전부 암호화' 기준으로 다시 만든다.
-     · 아직 평문인 행 — 시트 칸의 원문을 암호문에 담고 모든 칸을 가린다
+  /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0 → v1.12.9 기준으로 확대) --------------
+     시트에 쌓인 행을 모두 읽어 '이름·날짜(사고일 포함) 말고 전부 암호화' 기준으로 다시 만든다.
+     · 아직 평문인 행 — 시트 칸의 원문을 암호문에 담고 모든 칸을 가린다(사고일은 숫자로 남긴다)
      · 이미 암호화된 행(v1.12.6 이하 기준) — 보험사·치료구분·사고일·진행상태·진행메모까지 암호문에 더한다
+     · v1.12.7~1.12.8 에서 사고일을 🔒 로 가려 둔 행 — 암호문의 날짜를 시트 칸에 숫자로 되돌려 놓는다
      복호화 키(마스터 비밀번호)가 메모리에 있어야만 할 수 있다. */
   async function migrateSheetEncrypt() {
     const note = $('#shMigrateNote');
@@ -935,10 +951,11 @@
     }
     if (note) note.textContent = '암호화할 고객 ' + custRows.length + '명 · 청구이력 ' + histRows.length + '건을 찾았습니다.';
     const ok = await askConfirm(
-      '시트에서 이름 말고 나머지를 모두 가릴 행을 찾았습니다.\n\n' +
+      '시트에서 이름·날짜 말고 나머지를 모두 가릴 행을 찾았습니다.\n\n' +
       '· 고객정보 ' + custRows.length + '명\n· 청구이력 ' + histRows.length + '건' + otherKeyLine + '\n\n' +
-      '주민번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·사고일·병원명·진단명·진행상태·진행메모를\n' +
+      '주민번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·병원명·진단명·진행상태·진행메모를\n' +
       '🔒 표시 + AES-256 암호문으로 바꿔 덮어씁니다.\n' +
+      '사고일은 시트에 2026-12-07 같은 숫자(YYYY-MM-DD)로 남습니다.\n' +
       '되돌릴 수 없으니 필요하면 시트 사본을 먼저 만들어 두세요.',
       { title: '기존 시트 평문 일괄 암호화', okText: '암호화', danger: true });
     if (!ok) {
@@ -1584,7 +1601,7 @@
       status: rec ? claimStatusOf(rec) : '접수완료',
       statusMemo: rec ? (rec.progressMemo || '') : ''
     };
-    // 청구이력 칸(보험사·치료구분·사고일·진행상태·진행메모)도 전부 가린다
+    // 청구이력 칸(보험사·치료구분·진행상태·진행메모)은 가리고, 사고일은 숫자 그대로 남긴다 (v1.12.9)
     const hist = maskedHistoryFields(plain);
     const encPayload = encSheetData(plain);
     const payload = Object.assign({
