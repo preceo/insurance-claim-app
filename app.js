@@ -498,6 +498,13 @@
     }
     return !sheetVersionTooOld();
   }
+  /* 드라이브 저장(savePdf)은 Apps Script v1.9.0 부터 있습니다.
+     버전을 알고 그보다 낮으면 자동 저장은 건너뛰고(매번 실패 안내가 뜨지 않게), 버튼으로 누를 때 안내합니다. */
+  function driveSaveSupported() {
+    const v = String(state.sheet.version || '').trim();
+    if (!v) return true;                 // 버전을 못 읽으면 시도하고, 실패하면 그때 안내
+    return versionAtLeast(v, '1.9.0');
+  }
   function sheetOldScriptMsg() {
     return '시트 스크립트가 v' + (state.sheet.version || '?') + '입니다 — v1.8.0 코드로 다시 배포해야 개인정보를 암호화해 저장할 수 있습니다. (☁️ 설정 안내) 이 기기에는 저장했습니다.';
   }
@@ -4673,7 +4680,7 @@
         updateCardSheetButtons();
       }
       // v1.13.0 — 드라이브 ‘보험금 청구’ 폴더에도 잠금본을 자동으로 올린다
-      if (sheetConnected() && state.settings.driveAuto !== false) {
+      if (sheetConnected() && state.settings.driveAuto !== false && driveSaveSupported()) {
         for (let i = 0; i < made.length; i++) await uploadResultToDrive(i, null);
       }
     } catch (e) {
@@ -4838,6 +4845,9 @@
       return null;
     }
     if (!r.lockBlob && !r.blob) { toast('먼저 청구서를 만드세요.'); return null; }
+    if (!driveSaveSupported()) {
+      toast('시트 스크립트가 v' + (state.sheet.version || '?') + ' 입니다 — v1.9.0 으로 다시 배포해야 드라이브에 저장됩니다.', 4600);
+    }
     const blob = r.lockBlob || r.blob;
     const fileName = r.driveName || r.lockName || r.name;
     if (btn && btn.tagName !== 'A') { btn.disabled = true; btn.textContent = '⏳ 올리는 중…'; }
