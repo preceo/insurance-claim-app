@@ -4914,7 +4914,7 @@
     const lb = $('#btnLockSave');
     if (lb) {
       const r = state.results[0];
-      lb.classList.toggle('hidden', !(r && r.lockBlob));
+      lb.classList.toggle('hidden', state.results.length > 1 || !(r && r.lockBlob));
     }
     const nb = $('#pdfPwNote');
     if (nb) {
