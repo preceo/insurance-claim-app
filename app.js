@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.6)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.12.7)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -29,6 +29,9 @@
               시트에 평문 원문을 되돌리고 암호화데이터·식별해시 열을 비운다 (Apps Script 재배포 불필요)
    - v1.12.6: 청구서 PDF 전화번호를 하이픈으로 구분(010-1234-5678·02-123-4567·0505-123-4567).
               한 칸에 번호 전체를 찍는 양식에만 적용하고, 칸이 나뉘었거나 '-'가 인쇄된 양식은 그대로 둔다
+   - v1.12.7: 시트 암호화 범위 확대 — 이름(고객정보: 이름·가족대표 / 청구이력: 이름) 말고는
+              주민번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·사고일·병원명·진단명·
+              진행상태·진행메모를 모두 🔒 표시 + AES-256 암호문으로만 저장 (Apps Script 재배포 불필요)
    ============================================================ */
 (function () {
   'use strict';
@@ -40,7 +43,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.12.6';
+  const APP_VERSION = '1.12.7';
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -219,48 +222,34 @@
     return crypt.dec(state.settings.canary, pass) === CANARY_TEXT;
   }
 
-  /* ---------------- 시트 개인정보 마스킹 · 암호화 (v1.12.0) --------------
-     시트에는 개인정보 원문을 남기지 않는다.
-       · 표시 열   주민 800101-1****** · 전화 010-****-5523 · 주소 '경기 하남시 ***' · 계좌 ****1234
-                   직업·메모·병원명·진단명은 '🔒 암호화됨'
-       · 암호화데이터 열  { rrn, phone, address, job, bank, account, memo, hospital, diagnosis }
-                          를 AES-256(마스터 비밀번호)으로 암호화한 문자열
+  /* ---------------- 시트 개인정보 마스킹 · 암호화 (v1.12.0 → v1.12.7) --------------
+     시트에는 '이름' 말고는 원문을 남기지 않는다 (v1.12.7 에서 범위를 넓혔다).
+       · 고객정보 탭 — 남기는 칸: 이름 · 가족대표 · 등록일·수정일(날짜) · 식별해시 · 암호화데이터
+         가리는 칸: 주민등록번호·전화번호(빈 칸), 주소·직업·은행명·계좌번호·메모('🔒 암호화됨')
+       · 청구이력 탭 — 남기는 칸: 이름 · 접수일자·등록시각(날짜/시각) · 암호화데이터
+         가리는 칸: 주민등록번호(빈 칸), 보험사·치료구분·사고일·병원명·진단명·메모·진행상태·진행메모('🔒 암호화됨')
+       · 암호화데이터 열  위 원문 전부를 AES-256(마스터 비밀번호)으로 암호화한 JSON 문자열 (v: 2)
        · 식별해시 열      같은 고객 행을 다시 찾기 위한 HMAC-SHA256(주민+전화, 마스터) 앞 32자
                           (되돌릴 수 없어 원문을 알아낼 수 없음)
-     복호화 키는 이 기기의 마스터 비밀번호뿐이라, 시트나 웹앱 URL이 새도 원문은 읽히지 않는다. */
+     주민등록번호·전화번호 칸을 비워 두는 이유: Apps Script(findCustomerRow_)는 이름이 같을 때 그
+     칸의 글자를 그대로 비교하므로, 모두 같은 '🔒' 로 채우면 동명이인 행을 잘못 덮어쓴다.
+     같은 사람은 식별해시(또는 기억해 둔 행 번호)로 찾는다.
+     복호화 키는 이 기기의 마스터 비밀번호뿐이라, 시트나 웹앱 URL이 새도 원문은 읽히 않는다. */
   const MASK_TEXT = '🔒 암호화됨';
-  const SHEET_ENC_FIELDS = ['rrn', 'phone', 'address', 'job', 'bank', 'account', 'memo', 'hospital', 'diagnosis'];
+  const ENC_SCHEME = 2;              // 2 = v1.12.7 기준(이름 말고 전부 암호화)
+  const SHEET_ENC_FIELDS = ['rrn', 'phone', 'address', 'job', 'bank', 'account', 'memo',
+    'hospital', 'diagnosis', 'insurer', 'treatType', 'accidentDate', 'status', 'statusMemo'];
+  // 시트에 원문이 남으면 안 되는 칸 (이름·날짜 말고 전부)
+  const SENSITIVE_COLS = {
+    customers: ['rrn', 'rrnText', 'phone', 'address', 'job', 'bank', 'account', 'memo'],
+    history: ['rrn', 'rrnText', 'insurer', 'treatType', 'accidentDate', 'hospital', 'diagnosis',
+      'memo', 'status', 'statusMemo']
+  };
 
-  function maskRrnText(v) {
-    const d = digitsOnly(v);
-    if (!d) return '';
-    if (d.length < 7) return '••••••-•••••••';
-    return d.slice(0, 6) + '-' + d[6] + '******';
-  }
-  function maskPhoneText(v) {
-    const d = digitsOnly(v);
-    if (!d) return '';
-    if (d.length === 11) return d.slice(0, 3) + '-****-' + d.slice(7);
-    if (d.length === 10) return d.slice(0, 3) + '-***-' + d.slice(6);
-    if (d.length === 8) return d.slice(0, 4) + '-****';      // 지역번호 없는 8자리
-    return String(v || '').trim();
-  }
-  /* 주소는 시/도 + 시·군·구까지만 남기고 나머지는 *** (예: '경기도 성남시 분당구 ***') */
-  function maskAddressText(v) {
-    const a = String(v || '').replace(/\s+/g, ' ').trim();
-    if (!a) return '';
-    const parts = a.split(' ');
-    const keep = [parts[0]];
-    if (parts[1] && /(시|군|구|도)$/.test(parts[1])) keep.push(parts[1]);
-    if (parts[2] && /(구|군|읍|면)$/.test(parts[2])) keep.push(parts[2]);
-    return keep.join(' ') + ' ***';
-  }
-  function maskAccountText(v) {
-    const d = digitsOnly(v);
-    if (!d) return '';
-    if (d.length <= 4) return '****';
-    return '****' + d.slice(-4);
-  }
+  function isMaskText(v) { return String(v == null ? '' : v).indexOf(MASK_TEXT) >= 0; }
+  /* 시트 표시값 — 값이 있으면 '🔒 암호화됨', 없으면 빈 칸 */
+  function maskSheetText(v) { return String(v == null ? '' : v).trim() ? MASK_TEXT : ''; }
+
   /* 같은 고객 행을 찾기 위한 복원 불가 해시 — 마스터 비밀번호를 모르면 만들 수 없다.
      pass 를 주면 그 비밀번호로 만든다 (비밀번호를 바꿀 때 예전 키로 다시 만드는 데 쓴다). */
   function sheetKeyHash(rrn, phone, pass) {
@@ -280,6 +269,7 @@
       if (v) { out[k] = v; any = true; }
     });
     if (!any) return '';
+    out.v = ENC_SCHEME;              // 어느 기준으로 만든 암호문인지 (예전 암호문을 새 기준으로 올릴 때 쓴다)
     try { return crypt.enc(JSON.stringify(out), key); } catch (e) { return ''; }
   }
   function decSheetData(cipher, pass) {
@@ -289,31 +279,123 @@
     if (!raw) return null;
     try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; }
   }
-  /* 시트에 쓸 표시값 — 원문은 encPayload 로만 나간다 */
+  /* 시트에 쓸 표시값 — 원문은 encPayload 로만 나간다.
+     주민등록번호·전화번호는 빈 칸으로 둔다 (이름이 같은 행을 잘못 덮어쓰지 않도록). */
   function maskedSheetFields(p) {
     const o = p || {};
     return {
-      rrn: maskRrnText(o.rrn),
-      phone: maskPhoneText(o.phone),
-      address: maskAddressText(o.address),
-      job: String(o.job || '').trim() ? MASK_TEXT : '',
-      bank: String(o.bank || '').trim(),
-      account: maskAccountText(o.account),
-      memo: String(o.memo || '').trim() ? MASK_TEXT : ''
+      rrn: '',
+      phone: '',
+      address: maskSheetText(o.address),
+      job: maskSheetText(o.job),
+      bank: maskSheetText(o.bank),
+      account: maskSheetText(o.account),
+      memo: maskSheetText(o.memo)
     };
   }
-  /* 시트 표시값이 아직 평문인지 — 예전에 저장된 행을 가려내 일괄 암호화 대상으로 잡는다 */
-  function sheetRowIsPlain(c) {
-    const o = c || {};
-    if (String(o.enc || '').trim()) return false;
-    if (digitsOnly(o.rrnText || o.rrn).length === 13) return true;
-    if (digitsOnly(o.phone).length >= 10 && String(o.phone).indexOf('*') < 0) return true;
-    if (digitsOnly(o.account).length >= 6 && String(o.account).indexOf('*') < 0) return true;
-    if (String(o.address || '').trim() && String(o.address).indexOf('***') < 0) return true;
-    if (String(o.memo || '').trim() && String(o.memo).indexOf(MASK_TEXT) < 0) return true;
-    if (String(o.job || '').trim() && String(o.job).indexOf(MASK_TEXT) < 0) return true;
-    return false;
+  /* 청구이력 표시값 — 보험사·치료구분·사고일·진행상태·진행메모까지 가린다 */
+  function maskedHistoryFields(p) {
+    const o = p || {};
+    return {
+      rrn: '',
+      insurer: maskSheetText(o.insurer),
+      treatType: maskSheetText(o.treatType),
+      accidentDate: maskSheetText(o.accidentDate),
+      hospital: maskSheetText(o.hospital),
+      diagnosis: maskSheetText(o.diagnosis),
+      memo: maskSheetText(o.memo),
+      status: maskSheetText(o.status),
+      statusMemo: maskSheetText(o.statusMemo)
+    };
   }
+
+  /* 암호문에 없는 값은 시트의 표시 칸에서 가져온다
+     (v1.12.6 까지의 암호문에는 보험사·진행상태 등이 없어서, 올릴 때 그 칸의 평문을 쓴다) */
+  function plainFieldOf(p, key, colValue) {
+    const v = String((p && p[key]) == null ? '' : p[key]).trim();
+    if (v) return v;
+    const c = String(colValue == null ? '' : colValue).trim();
+    return (c && !isMaskText(c)) ? c : '';
+  }
+
+  /* 시트 고객 행 → 새 기준의 mask·암호문·식별해시 (평문 칸이 남은 옛 행도 함께 올린다) */
+  function customerEncryptionOf(row, pass) {
+    const o = row || {};
+    const dec = decSheetData(o.enc, pass);
+    const p0 = dec || {};
+    const p = {
+      rrn: digitsOnly(plainFieldOf(p0, 'rrn', o.rrnText || o.rrn)),
+      phone: plainFieldOf(p0, 'phone', o.phone),
+      address: plainFieldOf(p0, 'address', o.address),
+      job: plainFieldOf(p0, 'job', o.job),
+      bank: plainFieldOf(p0, 'bank', o.bank),
+      account: plainFieldOf(p0, 'account', o.account),
+      memo: plainFieldOf(p0, 'memo', o.memo)
+    };
+    const m = maskedSheetFields(p);
+    return {
+      plain: p,
+      decrypted: !!dec,
+      values: {
+        '주민등록번호': m.rrn, '전화번호': m.phone, '주소': m.address, '직업': m.job,
+        '은행명': m.bank, '계좌번호': m.account, '메모': m.memo
+      },
+      enc: encSheetData(p, pass),
+      hash: sheetKeyHash(p.rrn, p.phone, pass)
+    };
+  }
+
+  /* 시트 청구이력 행 → 새 기준의 mask·암호문 (override 로 진행상태·진행메모를 바꿔 다시 만든다) */
+  function historyEncryptionOf(row, pass, override) {
+    const o = row || {};
+    const dec = decSheetData(o.enc, pass);
+    const p0 = dec || {};
+    const p = {
+      rrn: digitsOnly(plainFieldOf(p0, 'rrn', o.rrnText || o.rrn)),
+      insurer: plainFieldOf(p0, 'insurer', o.insurer),
+      treatType: plainFieldOf(p0, 'treatType', o.treatType),
+      accidentDate: plainFieldOf(p0, 'accidentDate', o.accidentDate),
+      hospital: plainFieldOf(p0, 'hospital', o.hospital),
+      diagnosis: plainFieldOf(p0, 'diagnosis', o.diagnosis),
+      memo: plainFieldOf(p0, 'memo', o.memo),
+      status: plainFieldOf(p0, 'status', o.status),
+      statusMemo: plainFieldOf(p0, 'statusMemo', o.statusMemo)
+    };
+    if (override) Object.assign(p, override);
+    const m = maskedHistoryFields(p);
+    return {
+      plain: p,
+      decrypted: !!dec,
+      values: {
+        '주민등록번호': m.rrn, '보험사': m.insurer, '치료구분': m.treatType, '사고일': m.accidentDate,
+        '병원명': m.hospital, '진단명': m.diagnosis, '메모': m.memo,
+        '진행상태': m.status, '진행메모': m.statusMemo
+      },
+      enc: encSheetData(p, pass)
+    };
+  }
+
+  /* 이 행을 새 기준(이름 말고 전부 암호화)으로 다시 암호화해야 하는가
+     · 암호문이 없고 원문 칸이 남아 있으면 대상
+     · 암호문이 v1.12.6 이하 기준(v 마커 없음)이면 대상
+     · 암호키가 달라 못 푸는 행은 건드리지 않는다 */
+  function encNeedsUpgrade(o, kind) {
+    const row = o || {};
+    const cols = SENSITIVE_COLS[kind] || [];
+    const stillOpen = (k) => {
+      const v = String(row[k] == null ? '' : row[k]).trim();
+      return !!v && !isMaskText(v);
+    };
+    const enc = String(row.enc || '').trim();
+    if (!enc) return cols.some(stillOpen);
+    if (!state.master) return false;          // 잠금 상태에서는 판단하지 않는다
+    const p = decSheetData(enc);
+    if (!p) return false;                     // 암호키가 다른 행 — 그대로 둔다
+    if (Number(p.v) !== ENC_SCHEME) return true;
+    return cols.some(stillOpen);
+  }
+  function sheetRowIsPlain(c) { return encNeedsUpgrade(c, 'customers'); }    // 이름은 v1.12.0 부터 쓰던 이름
+  function historyRowIsPlain(h) { return encNeedsUpgrade(h, 'history'); }
 
   /* 시트 스크립트 버전 — v1.8.0 미만은 암호화 열을 모르므로 시트 저장을 막는다 */
   function versionAtLeast(v, min) {
@@ -511,19 +593,12 @@
       });
     },
     // 기존 평문 행 일괄 암호화 (v1.12.0) — 앱이 만든 마스킹 값·암호문·해시를 시트에 덮어쓴다
-    // 같은 엔드포인트를 평문 복원(v1.12.5)에도 쓴다 — values 에 '암호화데이터': '' 를 넣어 그 열을 비운다
+    // 같은 엔드포인트를 평문 복원(v1.12.5)·진행상태 갱신(v1.12.7)에도 쓴다 — values 에 넣은 열만 덮어쓴다
     async encryptAll(b) {
       return this.post({
         action: 'encryptAll',
         customers: (b && b.customers) || [],
         history: (b && b.history) || []
-      });
-    },
-    // 진행상태·진행메모를 시트 청구이력 행에 반영 (v1.9.0 · GET 한 가지 경로로 통일)
-    async updateClaimStatus(b) {
-      return this.jsonp({
-        action: 'updateClaimStatus', at: b.at, day: b.day, stamp: b.stamp, row: b.row,
-        name: b.name, insurer: b.insurer, status: b.status, memo: b.memo
       });
     }
   };
@@ -555,6 +630,12 @@
       plain: sheetRowIsPlain(c),
       updatedAt: String(c.updatedAt || '')
     };
+    // 잠금 상태에서는 '🔒 암호화됨' 표시를 값처럼 보여주지 않는다
+    if (enc && !state.master) {
+      ['phone', 'address', 'job', 'bank', 'account', 'memo'].forEach((k) => {
+        if (isMaskText(out[k])) out[k] = '';
+      });
+    }
     hydrateSheetCustomer(out);
     return out;
   }
@@ -574,18 +655,29 @@
     return sc;
   }
 
-  /* 시트 청구이력 1행 → 앱 표시용 (병원명·진단명·메모 복원) */
+  /* 시트 청구이력 1행 → 앱 표시용
+     보험사·치료구분·사고일·병원명·진단명·메모·진행상태·진행메모는 암호문에서 복원한다. */
+  const HIST_SECRET_FIELDS = ['insurer', 'treatType', 'accidentDate', 'hospital', 'diagnosis', 'memo',
+    'status', 'statusMemo'];
   function normSheetHistory(raw) {
     const h = Object.assign({}, raw || {});
     h.enc = String(h.enc || '').trim();
     h.row = Number(h.row) || 0;
+    h.locked = !!h.enc;
     if (h.enc && state.master) {
       const p = decSheetData(h.enc);
       if (p) {
-        ['hospital', 'diagnosis', 'memo'].forEach((k) => {
-          if (p[k] !== undefined && p[k] !== null && p[k] !== '') h[k] = String(p[k]);
+        if (p.rrn) h.rrn = digitsOnly(p.rrn);
+        HIST_SECRET_FIELDS.forEach((k) => {
+          if (p[k] !== undefined && p[k] !== null && String(p[k]).trim() !== '') h[k] = String(p[k]);
         });
+        h.locked = false;
       }
+    }
+    // 못 푼 행은 '🔒 암호화됨' 을 값처럼 보여주지 않는다
+    if (h.locked) {
+      HIST_SECRET_FIELDS.forEach((k) => { if (isMaskText(h[k])) h[k] = ''; });
+      if (isMaskText(h.rrn)) h.rrn = '';
     }
     return h;
   }
@@ -702,19 +794,11 @@
     catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
   }
 
-  /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0) --------------
-     시트에 예전에 평문으로 쌓인 행을 모두 읽어 마스킹 표시값 + AES-256 암호문으로 바꿔 덮어쓴다.
+  /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0 → v1.12.7 기준으로 확대) --------------
+     시트에 쌓인 행을 모두 읽어 '이름 말고 전부 암호화' 기준으로 다시 만든다.
+     · 아직 평문인 행 — 시트 칸의 원문을 암호문에 담고 모든 칸을 가린다
+     · 이미 암호화된 행(v1.12.6 이하 기준) — 보험사·치료구분·사고일·진행상태·진행메모까지 암호문에 더한다
      복호화 키(마스터 비밀번호)가 메모리에 있어야만 할 수 있다. */
-  function historyRowIsPlain(h) {
-    const o = h || {};
-    if (String(o.enc || '').trim()) return false;
-    if (digitsOnly(o.rrn).length === 13) return true;
-    if (String(o.hospital || '').trim() && String(o.hospital).indexOf(MASK_TEXT) < 0) return true;
-    if (String(o.diagnosis || '').trim() && String(o.diagnosis).indexOf(MASK_TEXT) < 0) return true;
-    if (String(o.memo || '').trim() && String(o.memo).indexOf(MASK_TEXT) < 0) return true;
-    return false;
-  }
-
   async function migrateSheetEncrypt() {
     const note = $('#shMigrateNote');
     if (!sheetConnected()) { toast('☁️ 시트를 먼저 연결하세요.'); return; }
@@ -743,50 +827,47 @@
     }
 
     const custRows = [];
+    let otherKeyC = 0;
     (cres.customers || []).forEach((c) => {
-      if (!sheetRowIsPlain(c)) return;
-      const plain = {
-        rrn: digitsOnly(c.rrnText || c.rrn), phone: c.phone, address: c.address,
-        job: c.job, bank: c.bank, account: c.account, memo: c.memo
-      };
-      const m = maskedSheetFields(plain);
-      custRows.push({
-        row: c.row,
-        values: {
-          '주민등록번호': m.rrn, '전화번호': m.phone, '주소': m.address, '직업': m.job,
-          '은행명': m.bank, '계좌번호': m.account, '메모': m.memo
-        },
-        enc: encSheetData(plain),
-        hash: sheetKeyHash(plain.rrn, plain.phone)
-      });
+      if (!sheetRowIsPlain(c)) {
+        if (String(c.enc || '').trim() && !decSheetData(c.enc)) otherKeyC++;
+        return;
+      }
+      const e = customerEncryptionOf(c);
+      if (!e.enc) return;
+      custRows.push({ row: c.row, values: e.values, enc: e.enc, hash: e.hash });
     });
     const histRows = [];
+    let otherKeyH = 0;
     (hres.history || []).forEach((h) => {
-      if (!historyRowIsPlain(h)) return;
-      const plain = { rrn: digitsOnly(h.rrn), hospital: h.hospital, diagnosis: h.diagnosis, memo: h.memo };
-      histRows.push({
-        row: h.row,
-        values: {
-          '주민등록번호': maskRrnText(plain.rrn),
-          '병원명': String(plain.hospital || '').trim() ? MASK_TEXT : '',
-          '진단명': String(plain.diagnosis || '').trim() ? MASK_TEXT : '',
-          '메모': String(plain.memo || '').trim() ? MASK_TEXT : ''
-        },
-        enc: encSheetData(plain)
-      });
+      if (!historyRowIsPlain(h)) {
+        if (String(h.enc || '').trim() && !decSheetData(h.enc)) otherKeyH++;
+        return;
+      }
+      const e = historyEncryptionOf(h);
+      if (!e.enc) return;
+      histRows.push({ row: h.row, values: e.values, enc: e.enc });
     });
 
     const total = custRows.length + histRows.length;
+    const otherKey = otherKeyC + otherKeyH;
+    const otherKeyLine = otherKey
+      ? '\n· 암호키가 달라 그대로 둘 행: 고객정보 ' + otherKeyC + '명 · 청구이력 ' + otherKeyH + '건'
+      : '';
     if (!total) {
-      if (note) note.textContent = '✅ 시트에 평문으로 남은 개인정보가 없습니다 — 이미 모두 암호화되어 있습니다.';
+      if (note) {
+        note.textContent = '✅ 시트에 평문으로 남은 개인정보가 없습니다 — 이미 모두 암호화되어 있습니다.' +
+          (otherKey ? ' (암호키가 달라 그대로 둔 ' + otherKey + '건은 제외)' : '');
+      }
       toast('암호화할 평문 행이 없습니다.', 2600);
       return;
     }
-    if (note) note.textContent = '평문 고객 ' + custRows.length + '명 · 청구이력 ' + histRows.length + '건을 찾았습니다.';
+    if (note) note.textContent = '암호화할 고객 ' + custRows.length + '명 · 청구이력 ' + histRows.length + '건을 찾았습니다.';
     const ok = await askConfirm(
-      '시트에 평문으로 저장된 행을 찾았습니다.\n\n' +
-      '· 고객정보 ' + custRows.length + '명\n· 청구이력 ' + histRows.length + '건\n\n' +
-      '주민번호·전화번호·주소·계좌번호·메모·병원명·진단명을 마스킹 + AES-256 암호문으로 바꿔 덮어씁니다.\n' +
+      '시트에서 이름 말고 나머지를 모두 가릴 행을 찾았습니다.\n\n' +
+      '· 고객정보 ' + custRows.length + '명\n· 청구이력 ' + histRows.length + '건' + otherKeyLine + '\n\n' +
+      '주민번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·사고일·병원명·진단명·진행상태·진행메모를\n' +
+      '🔒 표시 + AES-256 암호문으로 바꿔 덮어씁니다.\n' +
       '되돌릴 수 없으니 필요하면 시트 사본을 먼저 만들어 두세요.',
       { title: '기존 시트 평문 일괄 암호화', okText: '암호화', danger: true });
     if (!ok) {
@@ -816,7 +897,7 @@
       await refreshAfterMigrate();
       return;
     }
-    if (note) note.textContent = '✅ 고객정보 ' + doneC + '명 · 청구이력 ' + doneH + '건을 암호화했습니다. 이제 시트에는 마스킹 값과 암호문만 남습니다.';
+    if (note) note.textContent = '✅ 고객정보 ' + doneC + '명 · 청구이력 ' + doneH + '건을 암호화했습니다. 이제 시트에는 이름·날짜와 암호문만 남습니다.';
     toast('시트 암호화 완료 — 고객 ' + doneC + '명 · 이력 ' + doneH + '건', 3600);
     await refreshAfterMigrate();
   }
@@ -850,33 +931,36 @@
       return;
     }
 
-    const txt = (v) => String(v == null ? '' : v);
     const custRows = [];
     const histRows = [];
     let failC = 0;
     let failH = 0;
     (cres.customers || []).forEach((c) => {
       if (!String(c.enc || '').trim()) return;          // 암호문이 없는 행(이미 평문)은 그대로 둔다
-      const p = decSheetData(c.enc);
-      if (!p) { failC++; return; }                      // 다른 키·손상된 암호문 — 건드리지 않는다
+      const e = customerEncryptionOf(c);
+      if (!e.decrypted) { failC++; return; }            // 다른 키·손상된 암호문 — 건드리지 않는다
+      const p = e.plain;
       custRows.push({
         row: c.row,
         values: {
-          '주민등록번호': prettyRrn(p.rrn), '전화번호': txt(p.phone), '주소': txt(p.address),
-          '직업': txt(p.job), '은행명': txt(p.bank), '계좌번호': txt(p.account), '메모': txt(p.memo),
+          '주민등록번호': p.rrn ? prettyRrn(p.rrn) : '', '전화번호': p.phone, '주소': p.address,
+          '직업': p.job, '은행명': p.bank, '계좌번호': p.account, '메모': p.memo,
           '암호화데이터': '', '식별해시': ''
         }
       });
     });
     (hres.history || []).forEach((h) => {
       if (!String(h.enc || '').trim()) return;
-      const p = decSheetData(h.enc);
-      if (!p) { failH++; return; }
+      const e = historyEncryptionOf(h);
+      if (!e.decrypted) { failH++; return; }
+      const p = e.plain;
       histRows.push({
         row: h.row,
         values: {
-          '주민등록번호': p.rrn ? prettyRrn(p.rrn) : String(h.rrn || ''),
-          '병원명': txt(p.hospital), '진단명': txt(p.diagnosis), '메모': txt(p.memo),
+          '주민등록번호': p.rrn ? prettyRrn(p.rrn) : '',
+          '보험사': p.insurer, '치료구분': p.treatType, '사고일': p.accidentDate,
+          '병원명': p.hospital, '진단명': p.diagnosis, '메모': p.memo,
+          '진행상태': p.status, '진행메모': p.statusMemo,
           '암호화데이터': ''
         }
       });
@@ -900,7 +984,7 @@
     const ok = await askConfirm(
       '시트에 암호화되어 저장된 행을 평문으로 되돌립니다.\n\n' +
       '· 복원할 고객정보 ' + custRows.length + '명\n· 복원할 청구이력 ' + histRows.length + '건' + failLine + '\n\n' +
-      '주민번호·전화번호·주소·계좌번호·직업·메모·병원명·진단명이 시트에 평문으로 보이게 됩니다.\n' +
+      '주민번호·전화번호·주소·계좌번호·직업·메모·보험사·치료구분·사고일·병원명·진단명·진행상태·진행메모가 시트에 평문으로 보이게 됩니다.\n' +
       '되돌리려면 「🔒 기존 시트 평문 일괄 암호화」를 다시 누르면 됩니다.',
       { title: '기존 시트 평문 복원 (일괄 복호화)', okText: '복원', danger: true });
     if (!ok) {
@@ -1018,19 +1102,25 @@
       if (count) count.textContent = '최근 청구이력 ' + list.length + '건';
       if (!list.length) { box.innerHTML = '<div class="empty-state">아직 청구이력이 없습니다.</div>'; return; }
       list.forEach((h) => {
+        const ins = sheetShown(h.insurer);
+        const tt = sheetShown(h.treatType);
+        const ad = sheetShown(h.accidentDate);
+        const st = sheetShown(h.status);
+        const sm = sheetShown(h.statusMemo);
+        const hiddenNote = h.locked ? ' · 잠금을 풀면 보험사·진단명·진행상태가 보입니다' : '';
         const item = document.createElement('div');
         item.className = 'hist-item';
         item.innerHTML =
           '<div class="hist-top"><strong>' + esc(h.date || '—') + '</strong>' +
-            '<span class="hist-ins">' + esc(h.insurer || '보험사 미상') + '</span>' +
+            '<span class="hist-ins">' + esc(ins || '보험사 미상') + '</span>' +
             (h.enc ? '<span class="hist-badge enc" title="개인정보가 암호화되어 저장됩니다">🔒</span>' : '') +
-            (h.status ? '<span class="cust-st ' + statusClass(h.status) + '">' + esc(normStatus(h.status)) + '</span>' : '') +
-            (h.treatType ? '<span class="hist-badge">' + esc(h.treatType) + '</span>' : '') + '</div>' +
+            (st ? '<span class="cust-st ' + statusClass(st) + '">' + esc(normStatus(st)) + '</span>' : '') +
+            (tt ? '<span class="hist-badge">' + esc(tt) + '</span>' : '') + '</div>' +
           '<div class="hist-diag">' + esc(h.name || '고객 미상') + (sheetShown(h.diagnosis) ? ' · ' + esc(sheetShown(h.diagnosis)) : '') + '</div>' +
-          '<div class="hist-meta">사고일 ' + esc(h.accidentDate || '—') +
+          '<div class="hist-meta">사고일 ' + esc(ad || '—') +
             (sheetShown(h.hospital) ? ' · ' + esc(sheetShown(h.hospital)) : '') +
             (h.savedAt ? ' · ' + esc(h.savedAt) : '') +
-            (h.statusMemo ? '<br>💬 ' + esc(h.statusMemo) : '') + '</div>';
+            (sm ? '<br>💬 ' + esc(sm) : '') + hiddenNote + '</div>';
         box.appendChild(item);
       });
       return;
@@ -1405,7 +1495,7 @@
     const cTag = state.opts.contractorSame === false ? contractorMemoTag(contractorData()) : '';
     const userMemo = ($('#fSheetMemo') ? $('#fSheetMemo').value : '').trim();
     const memo = [userMemo, cTag].filter(Boolean).join(' ').trim();
-    // 시트로 나가는 원문 — 마스킹 표시값과 이 암호문 안에만 담긴다
+    // 시트로 나가는 원문 — 이름·가족대표 외에는 모두 이 암호문 안에만 담긴다 (v1.12.7)
     const plain = {
       rrn: digitsOnly(rrnOf(cust)),
       phone: cust.phone || '',
@@ -1416,23 +1506,30 @@
       account: ($('#fAccount').value || '').trim() || cust.account || '',
       memo: memo,
       hospital: ($('#fHospital').value || '').trim(),
-      diagnosis: ($('#fDiagnosis').value || '').trim()
+      diagnosis: ($('#fDiagnosis').value || '').trim(),
+      insurer: tpl.insurer || '',
+      treatType: deriveTreatType(),
+      accidentDate: $('#fAccidentDate').value || '',
+      status: rec ? claimStatusOf(rec) : '접수완료',
+      statusMemo: rec ? (rec.progressMemo || '') : ''
     };
+    // 청구이력 칸(보험사·치료구분·사고일·진행상태·진행메모)도 전부 가린다
+    const hist = maskedHistoryFields(plain);
+    const encPayload = encSheetData(plain);
     const payload = Object.assign({
       action: 'saveClaim',
       name: cust.name,
       familyHead: plain.familyHead,
       row: cust.sheetRow || 0,
-      insurers: [tpl.insurer].filter(Boolean),
-      treatType: deriveTreatType(),
-      accidentDate: $('#fAccidentDate').value || '',
-      // v1.9.0: 청구이력 진행상태·진행메모도 함께 보낸다 (예전 Apps Script는 이 두 값을 무시하고 그대로 기록)
-      status: rec ? claimStatusOf(rec) : '접수완료',
-      statusMemo: rec ? (rec.progressMemo || '') : ''
+      insurers: hist.insurer ? [hist.insurer] : [],
+      treatType: hist.treatType,
+      accidentDate: hist.accidentDate,
+      status: hist.status || MASK_TEXT,
+      statusMemo: hist.statusMemo
     }, maskedSheetFields(plain), {
-      hospital: plain.hospital ? MASK_TEXT : '',
-      diagnosis: plain.diagnosis ? MASK_TEXT : '',
-      encPayload: encSheetData(plain),
+      hospital: hist.hospital,
+      diagnosis: hist.diagnosis,
+      encPayload: encPayload,
       keyHash: sheetKeyHash(plain.rrn, plain.phone)
     });
     if (note) note.textContent = '☁️ 구글 시트에 저장하는 중…';
@@ -1457,6 +1554,7 @@
         // 나중에 진행상태·메모를 이 행에 바로 반영할 수 있게 행 번호와 등록시각을 기억한다
         if (res.history && res.history.row) rec.sheetRow = res.history.row;
         if (res.at) rec.sheetStamp = res.at;
+        rec.sheetEnc = encPayload;       // 같은 기준의 암호문을 기억해 두면 상태 변경 때 다시 읽지 않는다
         rec.sheetStatusPending = false;
         store.saveClaims();
       }
@@ -2717,41 +2815,81 @@
     pushClaimStatusToSheet(rec);
   }
 
-  /* 상태·메모를 구글 시트 청구이력 행에도 반영한다.
+  /* 상태·메모를 구글 시트 청구이력 행에도 반영한다 (v1.12.7)
      · 시트가 연결돼 있고 그 청구가 이미 시트에 기록된 경우에만 시도
-     · 예전 Apps Script(진행상태 열·updateClaimStatus 없음)면 에러 없이 조용히 로컬만 유지 */
-  let statusSyncUnsupported = false;
+     · 진행상태·진행메모도 암호화 대상이라, 예전 updateClaimStatus_(평문 기록) 대신
+       그 행의 암호문을 다시 만들어 encryptAll 로 덮어쓴다 (Apps Script 재배포 불필요)
+     · 잠금 상태에서는 암호문을 만들 수 없으니 로컬만 고치고 나중에 다시 시도한다 */
+  async function loadSheetHistoryRows(limit) {
+    const res = await api.history(limit || 300);
+    if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+    state.sheet.history = (res.history || []).map(normSheetHistory);
+    state.sheet.historyAt = Date.now();
+    return state.sheet.history;
+  }
+
+  /* 이 청구가 기록된 시트 청구이력 행을 찾는다 (행 번호 → 등록시각 → 이름·날짜·보험사 순) */
+  async function findSheetHistoryRow(rec) {
+    if (!rec) return null;
+    const rowNo = Number(rec.sheetRow) || 0;
+    const enc = String(rec.sheetEnc || '').trim();
+    if (rowNo >= 2 && enc) {
+      const p = decSheetData(enc);
+      if (p && Number(p.v) === ENC_SCHEME) {          // 이 기기에 기억한 암호문이 지금 기준과 같다
+        return {
+          row: rowNo, name: rec.customerName || '', rrn: '', insurer: p.insurer || '',
+          treatType: p.treatType || '', accidentDate: p.accidentDate || '',
+          hospital: p.hospital || '', diagnosis: p.diagnosis || '', memo: p.memo || '',
+          status: p.status || '', statusMemo: p.statusMemo || '', enc: enc,
+          savedAt: rec.sheetStamp || ''
+        };
+      }
+    }
+    const list = await loadSheetHistoryRows(300);
+    const name = String(rec.customerName || '').trim();
+    const stamp = String(rec.sheetStamp || '').trim();
+    const day = stamp ? stamp.slice(0, 10) : dayKey(rec.at);
+    if (rowNo >= 2) {
+      const hit = list.find((h) => h.row === rowNo && (!name || String(h.name || '').trim() === name));
+      if (hit) return hit;
+    }
+    if (stamp) {
+      const hit = list.find((h) => String(h.savedAt || '') === stamp && (!name || String(h.name || '').trim() === name));
+      if (hit) return hit;
+    }
+    let cands = name ? list.filter((h) => String(h.name || '').trim() === name) : [];
+    if (cands.length > 1) {
+      const sameDay = cands.filter((h) => String(h.savedAt || '').slice(0, 10) === day);
+      if (sameDay.length) cands = sameDay;
+    }
+    if (cands.length > 1 && rec.insurer) {
+      const withIns = cands.filter((h) => String(h.insurer || '') === String(rec.insurer));
+      if (withIns.length) cands = withIns;
+    }
+    return cands.length ? cands[0] : null;
+  }
+
   async function pushClaimStatusToSheet(rec) {
     if (!rec || !sheetConnected() || rec.source === 'sheet') return false;
     if (!rec.sheetSaved) return false;           // 아직 시트에 없는 청구는 발행 때 함께 기록된다
-    if (statusSyncUnsupported) { rec.sheetStatusPending = true; return false; }
-    const payload = {
-      at: rec.at || '',
-      day: dayKey(rec.at),
-      stamp: rec.sheetStamp || '',
-      row: rec.sheetRow || 0,
-      name: rec.customerName || '',
-      insurer: rec.insurer || '',
-      status: claimStatusOf(rec),
-      memo: rec.progressMemo || ''
-    };
+    if (!isUnlocked()) { rec.sheetStatusPending = true; return false; }
     try {
-      const res = await api.updateClaimStatus(payload);
-      if (res && res.ok) {
-        if (res.row) rec.sheetRow = res.row;
-        if (res.updated === false && res.error) {
-          rec.sheetStatusPending = true;
-        } else {
-          rec.sheetStatusPending = false;
-        }
-        store.saveClaims();
-        return true;
-      }
-      const msg = String((res && res.error) || '');
-      if (/알 수 없는 요청|Unknown action|is not defined/i.test(msg)) statusSyncUnsupported = true;
-      rec.sheetStatusPending = true;
+      const row = await findSheetHistoryRow(rec);
+      if (!row) { rec.sheetStatusPending = true; store.saveClaims(); return false; }
+      const e = historyEncryptionOf(row, null, {
+        status: claimStatusOf(rec), statusMemo: rec.progressMemo || ''
+      });
+      if (!e.enc) { rec.sheetStatusPending = true; store.saveClaims(); return false; }
+      // 진행상태·진행메모 칸은 🔒 로 가리고 원문은 암호문에만 담는다
+      const res = await api.encryptAll({
+        history: [{ row: row.row, values: { '진행상태': e.values['진행상태'], '진행메모': e.values['진행메모'] }, enc: e.enc }]
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+      rec.sheetRow = row.row;
+      rec.sheetEnc = e.enc;
+      rec.sheetStatusPending = false;
       store.saveClaims();
-      return false;
+      return true;
     } catch (e) {
       rec.sheetStatusPending = true;
       store.saveClaims();
@@ -2762,13 +2900,12 @@
   /* 이전에 시트에 못 올린 상태·메모가 있으면 이력창을 열 때 한 번씩 다시 시도한다 */
   let statusSyncBusy = false;
   async function syncPendingClaimStatus() {
-    if (statusSyncBusy || statusSyncUnsupported || !sheetConnected()) return;
+    if (statusSyncBusy || !sheetConnected() || !isUnlocked()) return;
     const pend = state.claimLog.filter((c) => c.sheetStatusPending && c.sheetSaved).slice(0, 3);
     if (!pend.length) return;
     statusSyncBusy = true;
     try {
       for (let i = 0; i < pend.length; i++) {
-        if (statusSyncUnsupported) break;
         await pushClaimStatusToSheet(pend[i]);
       }
     } finally {
@@ -4983,33 +5120,22 @@
     }
     const custRows = [];
     (cres.customers || []).forEach((c) => {
-      const plain = decSheetData(c.enc, oldPass);
-      if (!plain) return;
-      const m = maskedSheetFields(plain);
+      if (!String(c.enc || '').trim()) return;
+      const e = customerEncryptionOf(c, oldPass);
+      if (!e.decrypted) return;
       custRows.push({
         row: c.row,
-        values: {
-          '주민등록번호': m.rrn, '전화번호': m.phone, '주소': m.address, '직업': m.job,
-          '은행명': m.bank, '계좌번호': m.account, '메모': m.memo
-        },
-        enc: encSheetData(plain, newPass),
-        hash: sheetKeyHash(plain.rrn, plain.phone, newPass)
+        values: e.values,
+        enc: encSheetData(e.plain, newPass),
+        hash: sheetKeyHash(e.plain.rrn, e.plain.phone, newPass)
       });
     });
     const histRows = [];
     (hres.history || []).forEach((h) => {
-      const plain = decSheetData(h.enc, oldPass);
-      if (!plain) return;
-      histRows.push({
-        row: h.row,
-        values: {
-          '주민등록번호': maskRrnText(plain.rrn),
-          '병원명': String(plain.hospital || '').trim() ? MASK_TEXT : '',
-          '진단명': String(plain.diagnosis || '').trim() ? MASK_TEXT : '',
-          '메모': String(plain.memo || '').trim() ? MASK_TEXT : ''
-        },
-        enc: encSheetData(plain, newPass)
-      });
+      if (!String(h.enc || '').trim()) return;
+      const e = historyEncryptionOf(h, oldPass);
+      if (!e.decrypted) return;
+      histRows.push({ row: h.row, values: e.values, enc: encSheetData(e.plain, newPass) });
     });
     const step = 200;
     let done = 0;
@@ -5330,9 +5456,11 @@
   // 시트 마스킹·암호화 점검용 (테스트·콘솔 확인)
   window.__cmUtil = {
     formatPhoneKR: formatPhoneKR,
-    maskRrnText: maskRrnText, maskPhoneText: maskPhoneText, maskAddressText: maskAddressText,
-    maskAccountText: maskAccountText, sheetKeyHash: sheetKeyHash, encSheetData: encSheetData,
-    decSheetData: decSheetData, sheetRowIsPlain: sheetRowIsPlain, historyRowIsPlain: historyRowIsPlain,
-    saveClaimToSheet: saveClaimToSheet
+    maskSheetText: maskSheetText, isMaskText: isMaskText, sheetKeyHash: sheetKeyHash,
+    encSheetData: encSheetData, decSheetData: decSheetData,
+    maskedSheetFields: maskedSheetFields, maskedHistoryFields: maskedHistoryFields,
+    customerEncryptionOf: customerEncryptionOf, historyEncryptionOf: historyEncryptionOf,
+    sheetRowIsPlain: sheetRowIsPlain, historyRowIsPlain: historyRowIsPlain,
+    saveClaimToSheet: saveClaimToSheet, pushClaimStatusToSheet: pushClaimStatusToSheet,
   };
 })();
