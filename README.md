@@ -101,6 +101,7 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
   - DB손보 연락처는 98pt 칸에 `010-3879-9357`(97.6pt)이 들어가 글자 크기가 14 → 13.2pt 로 살짝 줄고, 옆 E-mail 칸을 침범하지 않습니다. 하나·라이나·흥국·삼성은 원래 크기 그대로입니다.
   - 기존 테스트 전부 통과: `claimmate_family_e2e.py` 78 · `claimmate_doccheck_e2e.py` 67 · `claimmate_photo_e2e.py` 13 · `claimmate_samsung_recipient_e2e.py` 27 · `claimmate_encrypt_e2e.py` 97 · `claimmate_script_unit.py` 48 · `claimmate_pdf_v1122_e2e.py` 19.
   - `claimmate_pdf_v1122_e2e.py` 의 비교 기준을 v1.12.1 커밋(`ac4e85d`)으로 고정했습니다 — HEAD 를 ‘이전 빌드’로 쓰던 탓에 버전이 오르면 비교가 무의미해지던 것을 삼성화재 테스트와 같이 맞췄습니다.
+- **라이브 확인**: `tests/claimmate_live_v1126.py` — 라이브(GitHub Pages v1.12.6)에서 고객 전화번호를 `01038799357` 로 넣고 DB손보 청구서를 만들어, 1p ‘보상안내 받으실 분 → 연락처’가 `010-3879-9357` 로 찍히는 것을 PDF 글자(칸 폭 98pt 안, x1 246.1)와 렌더링 이미지로 확인했습니다. 청구서 `/workspace/claimmate-phone-v1.12.6/라이브_DB_청구서_v1.12.6.pdf`, 캡처 `라이브_DB_1p_보상안내_연락처.png`·`라이브_발행완료_v1.12.6.png`.
 
 ## v1.12.5 변경 (2026-12-08, 시트 평문 복원 — 일괄 복호화)
 
