@@ -98,7 +98,7 @@ apps_script.gs        구글 시트 중계 스크립트 (고객정보·청구이
   - **일괄 복원(🔓)** 은 확장된 필드까지 모두 평문으로 되돌립니다.
 - **Apps Script 재배포 불필요**: 이미 배포한 **v1.8.0 그대로** 동작합니다. `saveClaim`/`saveCustomer` 는 앱이 보낸 마스킹 값과 `encPayload` 를 그대로 저장만 하고, 진행상태 갱신·일괄 암호화/복원은 `encryptAll` 의 `values` 덮어쓰기를 씁니다. `apps_script.gs` 파일은 손대지 않았습니다.
 - **검증**:
-  - `tests/claimmate_encrypt_e2e.py` **112건**(기존 97 + 15) — 확장 마스킹 단위 검증, 고객·청구 저장 POST 에 평문 없음, 잠금/해제 복원, 일괄 암호화·복원, **진행상태 변경(encryptAll·평문 없음)**, **v1.12.6 부분 암호화 행의 확장 암호화**까지 확인.
+  - `tests/claimmate_encrypt_e2e.py` **116건**(기존 97 + 19) — 확장 마스킹 단위 검증, 고객·청구 저장 POST 에 평문 없음, 잠금/해제 복원, 일괄 암호화·복원, **진행상태 변경(encryptAll·평문 없음)**, **v1.12.6 부분 암호화 행의 확장 암호화**, **행 번호를 모르는 같은 사람을 주민번호로 찾아 같은 행 갱신**까지 확인.
   - `tests/claimmate_script_unit.py` **57건**(기존 48 + 9) — 실제 `apps_script.gs`(v1.8.0)에 v1.12.7 모양 요청을 돌려 이름·날짜만 남는지, 동명이인 안전성까지 확인.
   - 기존 테스트 전부 통과: `claimmate_family_e2e.py` 77 · `claimmate_doccheck_e2e.py` 67 · `claimmate_photo_e2e.py` 13 · `claimmate_phone_format_e2e.py` 53 · `claimmate_samsung_recipient_e2e.py` 27 · `claimmate_pdf_v1122_e2e.py` 19.
   - (v1.12.6 까지의 기대값 중 ‘부분 마스킹(800101-1******)’을 확인하던 검사는 새 기준(빈 칸·`🔒`)으로 바꿨습니다.)

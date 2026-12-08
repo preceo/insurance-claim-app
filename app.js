@@ -655,6 +655,23 @@
     return sc;
   }
 
+  /* 이 고객과 같은 사람의 시트 행 번호 — 이름 + 주민번호(또는 전화번호)가 같을 때
+     (잠금 해제 상태에서만 복호화된 값으로 비교되므로, 다를 때는 0) */
+  function sheetRowForCustomer(name, rrn, phone) {
+    const nk = nameKey(name || '');
+    const rd = digitsOnly(rrn || '');
+    const pd = digitsOnly(phone || '');
+    if (!nk) return 0;
+    const hit = (state.sheet.customers || []).find((sc) => {
+      if (nameKey(sc.name) !== nk) return false;
+      const sr = digitsOnly(sc.rrn || '');
+      if (rd && sr) return rd === sr;
+      const sp = digitsOnly(sc.phone || '');
+      return !!(pd && sp && pd === sp);
+    });
+    return (hit && hit.row) || 0;
+  }
+
   /* 시트 청구이력 1행 → 앱 표시용
      보험사·치료구분·사고일·병원명·진단명·메모·진행상태·진행메모는 암호문에서 복원한다. */
   const HIST_SECRET_FIELDS = ['insurer', 'treatType', 'accidentDate', 'hospital', 'diagnosis', 'memo',
@@ -1520,7 +1537,7 @@
       action: 'saveClaim',
       name: cust.name,
       familyHead: plain.familyHead,
-      row: cust.sheetRow || 0,
+      row: cust.sheetRow || sheetRowForCustomer(cust.name, plain.rrn, plain.phone),
       insurers: hist.insurer ? [hist.insurer] : [],
       treatType: hist.treatType,
       accidentDate: hist.accidentDate,
@@ -2876,6 +2893,8 @@
     try {
       const row = await findSheetHistoryRow(rec);
       if (!row) { rec.sheetStatusPending = true; store.saveClaims(); return false; }
+      // 다른 마스터 비밀번호로 만든 암호문이면 건드리지 않는다 (그 행의 원문이 사라진다)
+      if (row.enc && !decSheetData(row.enc)) { rec.sheetStatusPending = true; store.saveClaims(); return false; }
       const e = historyEncryptionOf(row, null, {
         status: claimStatusOf(rec), statusMemo: rec.progressMemo || ''
       });
@@ -3159,7 +3178,7 @@
       action: 'saveCustomer',
       name: payload.name,
       familyHead: payload.familyHead,
-      row: (editing && editing.sheetRow) || 0
+      row: (editing && editing.sheetRow) || sheetRowForCustomer(payload.name, plainForSheet.rrn, plainForSheet.phone)
     }, maskedSheetFields(plainForSheet), {
       encPayload: encSheetData(plainForSheet),
       keyHash: sheetKeyHash(plainForSheet.rrn, plainForSheet.phone)
