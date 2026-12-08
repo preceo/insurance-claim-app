@@ -4908,7 +4908,8 @@
     if (b) {
       const r = state.results[0];
       const saved = !!(r && r.drive && r.drive.ok);
-      b.textContent = saved ? '✅ 드라이브 저장됨 (다시 저장)' : '☁️ 드라이브 저장';
+      b.textContent = saved ? '✅ 드라이브 저장됨' : '☁️ 드라이브 저장';
+      b.title = saved ? '다시 누르면 같은 이름 파일을 갱신합니다' : '';
       b.classList.toggle('is-on', saved);
     }
     const lb = $('#btnLockSave');
