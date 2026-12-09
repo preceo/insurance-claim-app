@@ -58,6 +58,7 @@
    - v1.15.1: 청구 대기 카드 문구 다듬기 — 상태 이동 버튼을 '시작 전으로·청구 완료로·진행 중으로·지급 완료로'
               (받침에 맞는 조사)로, 사유 끝의 통원·입원·수술·진단을 3단계 치료형태 칩에도 반영, 중복 배지 제거
    - v1.15.2: 청구 중 표시줄을 목록 위로 올려 1단계에서도 바로 보이게
+   - v1.15.3: 시트 스크립트를 아직 새 버전으로 배포하지 않았을 때 안내를 첫 화면에 또렷하게
    - v1.15.0: 첫 화면(1단계 앞)에 **청구 대기 · 진행 상황** — 시트 '청구대기' 탭을 읽어
               ① 시작 전(ready) ② 청구 완료(filed) ③ 진행 중(reviewing) ④ 지급 완료(paid) 네 단계로 묶어
               보여 주고, 위에 상태별 건수를 한 줄로 요약한다. 카드를 누르면 이름·사유·보험사가 채워진 채
@@ -78,7 +79,7 @@
   const LS_QUEUE_OVR = 'cm.queue.over.v1';      // 시트에 못 보낸 상태 변경 (v1.15.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.15.2';
+  const APP_VERSION = '1.15.3';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -6145,6 +6146,12 @@
     return Math.max(0, Math.round((today - t) / 86400000));
   }
 
+  /* 시트 스크립트가 아직 v1.11.0 이전이라 청구 대기 액션이 없는 경우 */
+  function queueScriptOld() {
+    const e = String(state.queue.error || '');
+    return /pending/i.test(e) && /알 수 없는 요청|Unknown|unknown|찾을 수 없|not found/i.test(e);
+  }
+
   function queueCounts(items) {
     const c = { ready: 0, filed: 0, reviewing: 0, paid: 0 };
     items.forEach((it) => { if (c[it.state] != null) c[it.state] += 1; });
@@ -6180,7 +6187,12 @@
     list.innerHTML = '';
     const note = $('#queueNote');
 
-    if (!items.length) {
+    if (!items.length && queueScriptOld()) {
+      list.innerHTML = '<div class="q-empty"><strong>청구 대기를 켜려면 시트 스크립트를 한 번만 새 버전으로 배포해 주세요</strong>' +
+        '시트의 Apps Script에 청구 대기 기능이 아직 없습니다.<br>' +
+        '시트 → [확장 프로그램] → [Apps Script]에서 저장소의 <b>apps_script.gs</b> 내용으로 바꾼 뒤, ' +
+        '[배포] → [배포 관리] → ✏️ → 버전 <b>새 버전</b> → [배포]를 누르면 이 목록이 켜집니다.</div>';
+    } else if (!items.length) {
       list.innerHTML = '<div class="q-empty"><strong>대기 중인 청구가 없습니다</strong>' +
         '틱틱에서 할 일 제목을 <b>이름 + 사유</b>로 적고 <b>#보험금</b> 태그를 달면 15분 안에 이 목록에 들어옵니다.<br>' +
         '예: 홍길동 갑상선 결절 통원</div>';
@@ -6201,10 +6213,10 @@
     }
 
     if (note) {
-      if (state.queue.error) {
-        if (/알 수 없는 요청|<\/|찾을 수 없|not found/i.test(state.queue.error) && /pending/i.test(state.queue.error)) {
-          note.textContent = '⚠️ 시트 스크립트(Apps Script)에 청구 대기 기능이 없습니다. [배포 관리]에서 새 버전으로 배포하면 목록이 보입니다.';
-        } else if (state.queue.items.length) {
+      if (state.queue.error && queueScriptOld()) {
+        note.textContent = state.queue.items.length ? '⚠️ 마지막으로 받은 목록입니다 — 시트 스크립트를 새 버전으로 배포하면 최신으로 바뀝니다.' : '';
+      } else if (state.queue.error) {
+        if (state.queue.items.length) {
           note.textContent = '⚠️ 시트에서 새로 불러오지 못해 마지막으로 받은 목록을 보여 줍니다.' +
             (state.queue.cachedAt ? ' (' + fmtDay(state.queue.cachedAt) + ')' : '');
         } else {
