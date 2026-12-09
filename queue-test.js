@@ -65,7 +65,7 @@
 
   var origFetch = window.fetch.bind(window);
   window.fetch = function (url, opts) {
-    if (String(url).indexOf('/mock') !== 0) return origFetch(url, opts);
+    if (String(url).indexOf('/mock') !== 0 && String(url).indexOf('mock.local') < 0) return origFetch(url, opts);
     var body = {};
     try { body = JSON.parse((opts && opts.body) || '{}'); } catch (e) {}
     var data = mockAction(body.action || 'ping', body);
