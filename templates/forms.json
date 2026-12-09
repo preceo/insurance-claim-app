@@ -607,16 +607,18 @@
     },
     "diagnosis": {
      "x": 413.0,
-     "y": 489.0,
-     "size": 11,
-     "maxWidth": 160
+     "y": 484.0,
+     "size": 11.5,
+     "maxWidth": 170,
+     "align": "center",
+     "cx": 496.5
     },
     "detail": {
-     "x": 66.0,
-     "y": 452,
-     "size": 9.5,
-     "maxWidth": 296,
-     "lineHeight": 11.5,
+     "x": 75.0,
+     "y": 456.0,
+     "size": 11.5,
+     "maxWidth": 272,
+     "lineHeight": 12.0,
      "lines": 2
     },
     "bank": {

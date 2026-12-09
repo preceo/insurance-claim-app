@@ -11,6 +11,9 @@
               (94.5%→62% 선형 + 50% 지점 고정 S자 강조)으로 교체, 흑백 컷 88%→78%
    - v1.12.2: 보정 결과를 JPEG(0.95) 대신 무손실 PNG 로 저장 — 팩스가 1비트로 바꿀 때
               JPEG 블록 잡음이 글자 주변 점으로 뭉개지지 않는다(색이 거의 없으면 회색조 1채널)
+   - v1.14.3: 흰 바탕 위 흰 종이(스캔·캡처)에서 표 안쪽 테두리를 종이 경계로 오인해
+              제목·등록번호·서명을 잘라 먹던 문제 — 감지 사각형 밖에 글자가 남아 있으면
+              사진 전체를 문서로 잡는다
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -426,6 +429,54 @@
     return out;
   }
 
+  /* 감지한 사각형 바로 '밖'에 글자(잉크)가 남아 있는지 (v1.14.3)
+     흰 바탕 위의 흰 종이 — 스캔·캡처·PC 화면 캡처 — 는 종이 경계가 보이지 않아
+     표의 안쪽 테두리를 종이 경계로 잡기 쉽다. 그러면 제목('수술확인서')·등록번호·
+     서명 같은 글자를 잘라 먹고, 표 비율로 늘어나 글씨까지 퍼진다.
+     사각형 밖에 '밝은 바탕 위의 잉크 덩어리'가 있으면 이 사진은 문서가 사진보다
+     크거나(여백까지 흰색) 종이 경계가 없는 것이므로 사진 전체를 문서로 본다. */
+  function quadEdgeDist(x, y, q) {
+    let best = 9;
+    for (let i = 0; i < 4; i++) {
+      const a = q[i], b = q[(i + 1) % 4];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy || 1e-9;
+      const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0, 1);
+      const d = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  function contentOutsideQuad(q, g, W, H) {
+    const paper = percentile(g, 0.9);
+    if (paper < 60) return 0;
+    const inkThr = Math.max(55, paper * 0.72);    // 그림자·얇은 획까지 '글자'로 본다(완화)
+    const bgThr = paper * 0.78;
+    const cell = Math.max(4, Math.round(Math.min(W, H) / 30));
+    const band = (cell / Math.min(W, H)) * 1.1;   // 사각형 변에 걸친 테두리 선은 빼고 본다
+    let hits = 0;
+    for (let gy = 0; gy + cell <= H; gy += cell) {
+      for (let gx = 0; gx + cell <= W; gx += cell) {
+        const cx = (gx + cell / 2) / W, cy = (gy + cell / 2) / H;
+        if (pointInQuad(cx, cy, q)) continue;
+        if (quadEdgeDist(cx, cy, q) < band) continue;
+        let ink = 0, bright = 0, n = 0;
+        for (let y = gy; y < gy + cell; y++) {
+          const row = y * W;
+          for (let x = gx; x < gx + cell; x++) {
+            const v = g[row + x];
+            n++;
+            if (v < inkThr) ink++;
+            if (v >= bgThr) bright++;
+          }
+        }
+        if (n && ink >= Math.max(2, n * 0.03) && bright >= n * 0.45) hits++;
+      }
+    }
+    return hits;
+  }
+
   // 축소 이미지(긴 변 240~320px)에서 문서 네 꼭짓점을 찾는다
   function detectQuad(imgData, W, H) {
     const t0 = nowMs();
@@ -469,7 +520,13 @@
     let pts = snapped || best.pts;
     const inner = shrinkToPaper(pts, g, W, H);   // 어두운 책상·그림자가 걸치지 않게 안쪽으로
     if (inner) pts = inner;
-    return { ok: true, pts: pts, area: quadArea(pts), snapped: !!snapped, ms: Math.round(nowMs() - t0) };
+    // 사각형 밖에 글자가 남아 있으면 안쪽 선을 종이 경계로 오인한 것 — 사진 전체를 문서로
+    const outside = contentOutsideQuad(pts, g, W, H);
+    if (outside >= 2) {
+      const full = insetPts(0.006);
+      return { ok: true, pts: full, area: quadArea(full), snapped: !!snapped, content: outside, frame: true, ms: Math.round(nowMs() - t0) };
+    }
+    return { ok: true, pts: pts, area: quadArea(pts), snapped: !!snapped, content: outside, ms: Math.round(nowMs() - t0) };
   }
 
   /* ---------------- DOM ---------------- */
@@ -579,7 +636,9 @@
       S.pts = res.pts;
       S.autoFound = true;
       updateAutoState('자동 감지됨');
-      if (el.tip) el.tip.textContent = '문서 테두리를 자동으로 잡았습니다 · 핸들로 미세 조정하세요';
+      if (el.tip) el.tip.textContent = res.frame
+        ? '흰 바탕이라 사진 전체를 문서로 잡았습니다 · 핸들로 미세 조정하세요'
+        : '문서 테두리를 자동으로 잡았습니다 · 핸들로 미세 조정하세요';
       if (announce) toast('문서 테두리를 자동으로 맞췄습니다.');
     } else {
       S.pts = insetPts(0.02);
