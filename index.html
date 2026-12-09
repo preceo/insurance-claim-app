@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.12.9" />
+<link rel="stylesheet" href="styles.css?v=1.14.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -21,6 +21,7 @@
       </div>
     </div>
     <div class="top-actions">
+      <button id="btnMobile" class="icon-btn mob-btn" title="📱 모바일 발송 대기">📱<span id="mobileBadge" class="mob-badge hidden">0</span></button>
       <button id="btnLock" class="icon-btn" title="잠금 상태">🔒</button>
       <button id="btnHistory" class="icon-btn" title="청구이력">📋</button>
       <button id="btnSheet" class="icon-btn" title="구글 시트 연동">☁️</button>
@@ -354,12 +355,15 @@
         <p class="mini-note" id="docCheckNote">항목을 누르면 ⬜ 미첨부 → ✅ 준비됨 → ➖ 해당없음 순서로 바뀝니다. 첨부한 파일 이름에 서류명이 들어 있으면 자동으로 체크됩니다.</p>
       </div>
 
-      <label class="upload-box" for="fileInput">
-        <span class="upload-icon">📎</span>
-        <strong>파일 선택</strong>
-        <span>갤러리 사진 · 카톡 PDF · 스캔본</span>
-        <input id="fileInput" type="file" accept="image/*,application/pdf" multiple hidden />
-      </label>
+      <div id="dropZone" class="drop-zone">
+        <label class="upload-box" for="fileInput">
+          <span class="upload-icon">📎</span>
+          <strong>파일 선택 · 끌어다 놓기</strong>
+          <span>갤러리 사진 · 카톡 PDF · 스캔본 (여러 개 한 번에)</span>
+          <input id="fileInput" type="file" accept="image/*,application/pdf" multiple hidden />
+        </label>
+        <p class="drop-hint" id="dropHint">💡 PC에서는 영수증·서류 파일을 이 영역으로 <b>끌어다 놓아도</b> 됩니다 (이미지·PDF 여러 개)</p>
+      </div>
       <div id="attachList" class="attach-list"></div>
       <p class="mini-note">가로로 긴 사진(진료비 세부내역서 등)은 청구서에서 90도 돌아 세로 A4를 꽉 채웁니다 — 팩스에서 가장 크게 찍힙니다.</p>
     </section>
@@ -411,6 +415,7 @@
           <button id="btnLockSave" class="btn btn-ghost">🔒 잠금 저장</button>
           <button id="btnShare" class="btn btn-ghost">📤 공유(모바일팩스)</button>
           <button id="btnDrive" class="btn btn-ghost">☁️ 드라이브 저장</button>
+          <button id="btnMobileSave" class="btn btn-ghost">📱 모바일 발송용 임시저장</button>
           <button id="btnSheetSave" class="btn btn-ghost">☁️ 시트에 기록 저장</button>
           <button id="btnPreview" class="btn btn-ghost">👁 미리보기</button>
           <button id="btnAgain" class="btn btn-ghost btn-again">✏️ 입력 내용 유지하고 다른 보험사 추가 작성</button>
@@ -424,6 +429,7 @@
           <p class="mini-note" id="faxNote"></p>
         </div>
         <p id="driveStatus" class="mini-note"></p>
+        <p id="mobileStatus" class="mini-note"></p>
         <p id="pdfPwNote" class="mini-note">☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 552300 으로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.</p>
         <p class="mini-note">발행한 청구는 상단 <b>📋 청구이력</b>에 자동으로 저장됩니다.</p>
       </div>
@@ -572,7 +578,7 @@
       <button id="setCancel" class="btn btn-ghost">닫기</button>
       <button id="setSave" class="btn btn-primary">저장</button>
     </div>
-    <p class="version-note">v1.13.0 · 손해보험 11개사 · 드라이브 보관함(‘보험금 청구’)에 열기 비밀번호 552300 잠금 PDF 자동 저장 · 📤 팩스는 평문 유지 · 청구서 연락처 하이픈 표기 · 시트는 이름·날짜만 남기고 전부 암호화(AES-256) · 청구이력 사고일은 YYYY-MM-DD 숫자로 유지 · 시트 평문 복원(일괄 복호화) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
+    <p class="version-note">v1.14.0 · 손해보험 11개사 · 5단계 파일 드래그 앤 드롭 · PC에서 임시저장한 청구서를 폰에서 바로 모바일팩스 발송(📱 모바일 발송 대기, 보낸 뒤 임시 파일 자동 삭제) · 드라이브 보관함(‘보험금 청구’)에 열기 비밀번호 552300 잠금 PDF 자동 저장 · 📤 팩스는 평문 유지 · 청구서 연락처 하이픈 표기 · 시트는 이름·날짜만 남기고 전부 암호화(AES-256) · 청구이력 사고일은 YYYY-MM-DD 숫자로 유지 · 시트 평문 복원(일괄 복호화) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
   </div>
 </div>
 
@@ -700,6 +706,25 @@
   </div>
 </div>
 
+<!-- ===== 📱 모바일 발송 대기 (v1.14.0) ===== -->
+<div id="mobileModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>📱 모바일 발송 대기</h3>
+        <p class="modal-sub">PC에서 임시저장한 청구서를 폰에서 모바일팩스로 보냅니다 · 공유가 끝나면 드라이브 임시 파일은 자동 삭제</p>
+      </div>
+      <button id="mobClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+    <div class="row-btns">
+      <button id="mobReload" class="btn btn-ghost btn-sm">🔄 새로고침</button>
+    </div>
+    <p class="list-count" id="mobileNote"></p>
+    <div id="mobileList" class="mob-list"></div>
+    <p class="mini-note">드라이브 「보험금 청구/_모바일발송대기」의 <b>평문</b> PDF입니다. 📤 공유가 끝나면 앱이 바로 지우고, 남은 파일은 <b>발송완료 · 임시파일 삭제</b>로 지울 수 있습니다. 이 기기에서 ☁️ 시트 연동(PC와 같은 웹앱 URL)이 한 번 필요합니다.</p>
+  </div>
+</div>
+
 <!-- ===== 확인 대화상자 (브라우저 기본 확인창 대신 — 미니앱·웹 공용) ===== -->
 <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
   <div class="modal-card confirm-card">
@@ -718,7 +743,7 @@
 <script src="vendor/pdf-encrypt-lite.umd.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="crop.js?v=1.13.0"></script>
-<script src="app.js?v=1.13.0"></script>
+<script src="crop.js?v=1.14.0"></script>
+<script src="app.js?v=1.14.0"></script>
 </body>
 </html>

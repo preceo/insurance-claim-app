@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.13.0)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.14.0)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -38,6 +38,10 @@
               브라우저 안에서만 만들어(외부 전송 없음, 팩스·공유용은 예전처럼 평문) 발행하면
               드라이브 '보험금 청구' 폴더에 YYYYMMDD_피보험자_보험사.pdf(사고일 기준)로 올린다.
               설정에서 비밀번호를 바꿀 수 있다(기본은 항상 552300)
+   - v1.14.0: (1) 5단계 첨부에 이미지·PDF **드래그 앤 드롭** 영역(파일 선택 버튼은 그대로)
+              (2) PC 6단계 **📱 모바일 발송용 임시저장** → 드라이브 '보험금 청구/_모바일발송대기'에
+                  평문 PDF + 시트 '모바일발송대기' 목록 → 핸드폰 상단 **📱 모바일 발송 대기**에서
+                  목록을 골라 팩스번호 복사·📤 공유(모바일팩스) → 공유가 끝나면 임시 파일 자동 삭제
    ============================================================ */
 (function () {
   'use strict';
@@ -49,9 +53,10 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.13.0';
+  const APP_VERSION = '1.14.0';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
+  const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
   // 청구 진행상태 4단계 (v1.9.0) — 실무에서 쓰는 순서대로
   const CLAIM_STATUS = ['접수완료', '심사중', '서류보완', '지급완료'];
   const STATUS_CLASS = {
@@ -111,6 +116,9 @@
       loadedAt: '', online: null, historyAt: 0, version: '',
       loading: false,      // 자동 불러오기 진행 중 (v1.10.2)
       autoTried: false     // 이번 실행에서 자동 불러오기를 한 번 시도했는지
+    },
+    mobile: {              // 📱 모바일 발송 대기 (v1.14.0)
+      items: [], openId: null, loadedAt: 0, loading: false, busy: ''
     }
   };
 
@@ -505,6 +513,15 @@
     if (!v) return true;                 // 버전을 못 읽으면 시도하고, 실패하면 그때 안내
     return versionAtLeast(v, '1.9.0');
   }
+  /* 📱 모바일 발송 대기(saveMobile·mobilePending·mobilePdf·deleteMobilePending)는 앱스 스크립트 v1.10.0 부터 */
+  function mobileSaveSupported() {
+    const v = String(state.sheet.version || '').trim();
+    if (!v) return true;
+    return versionAtLeast(v, '1.10.0');
+  }
+  function mobileScriptOldMsg() {
+    return '시트 스크립트가 v' + (state.sheet.version || '?') + ' 입니다 — v1.10.0 으로 다시 배포해야 폰으로 넘길 수 있습니다.';
+  }
   function sheetOldScriptMsg() {
     return '시트 스크립트가 v' + (state.sheet.version || '?') + '입니다 — v1.8.0 코드로 다시 배포해야 개인정보를 암호화해 저장할 수 있습니다. (☁️ 설정 안내) 이 기기에는 저장했습니다.';
   }
@@ -674,6 +691,23 @@
         customer: b.customer || '', insurer: b.insurer || '', locked: !!b.locked
       });
     },
+    /* 📱 모바일 발송 대기 (v1.14.0) — Apps Script v1.10.0
+       · saveMobile : 평문 PDF 를 「보험금 청구/_모바일발송대기」에 올리고 대기 목록에 기록
+       · mobilePending : 대기 목록(메타데이터) — GET(JSONP), 미니앱은 중계
+       · mobilePdf : 평문 PDF 를 base64 로 받기 (POST — 본문이 큼)
+       · deleteMobilePending : 임시 PDF 휴지통 + 목록 행 삭제 */
+    async saveMobile(b) {
+      return this.post({
+        action: 'saveMobile',
+        name: b.name, base64: b.base64, mimeType: b.mimeType || 'application/pdf',
+        customer: b.customer || '', insurer: b.insurer || '',
+        fax: b.fax || '', accidentDate: b.accidentDate || '',
+        folder: DRIVE_FOLDER + '/' + MOBILE_FOLDER
+      });
+    },
+    async mobilePending() { return this.jsonp({ action: 'mobilePending' }); },
+    async mobilePdf(id) { return this.post({ action: 'mobilePdf', id: id }); },
+    async deleteMobilePending(id) { return this.post({ action: 'deleteMobilePending', id: id }); },
     // POST가 막히는 환경을 위한 GET 저장 경로 (v1.12.0 — 값은 마스킹 + 암호문, 원문 없음)
     async saveClaimGet(b) {
       return this.jsonp({
@@ -3999,6 +4033,54 @@
     if (added.length) openCropEditor(added, 0);
   }
 
+  /* ---------------- 드래그 앤 드롭 (v1.14.0) ----------------
+     5단계 첨부 영역에 마우스로 이미지·PDF 를 끌어다 놓으면 파일 선택과 똑같이 첨부한다.
+     끌고 있는 동안에는 영역을 강조하고, 브라우저가 파일을 새 탭으로 열지 않게 막는다. */
+  function initDropZone() {
+    const zone = $('#dropZone');
+    if (!zone) return;
+    let depth = 0;
+    const isFileDrag = (e) => {
+      const dt = e.dataTransfer;
+      if (!dt) return false;
+      const types = dt.types ? Array.from(dt.types) : [];
+      return types.indexOf('Files') >= 0 || (dt.files && dt.files.length > 0);
+    };
+    ['dragenter', 'dragover'].forEach((t) => zone.addEventListener(t, (e) => {
+      if (!isFileDrag(e)) return;   // 글자·링크 끌기는 그대로 둔다
+      e.preventDefault();
+      e.stopPropagation();
+      try { e.dataTransfer.dropEffect = 'copy'; } catch (x) { /* 무시 */ }
+      if (t === 'dragenter') depth++;
+      zone.classList.add('is-drag');
+    }));
+    zone.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = Math.max(0, depth - 1);
+      if (!depth) zone.classList.remove('is-drag');
+    });
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = 0;
+      zone.classList.remove('is-drag');
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) { toast('이미지나 PDF 파일을 끌어다 놓아 주세요.', 2400); return; }
+      addFiles(files);
+    });
+    window.addEventListener('dragend', () => { depth = 0; zone.classList.remove('is-drag'); });
+    // 5단계 밖에 잘못 놧을 때 브라우저가 파일을 새 탭으로 여는 것을 막는다
+    ['dragover', 'drop'].forEach((t) => document.addEventListener(t, (e) => {
+      if (e.target && e.target.closest) {
+        if (e.target.closest('#dropZone') || e.target.closest('#cropModal')) return;
+      }
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (t === 'drop') toast('파일은 5단계의 📎 영역에 끌어다 놓아 주세요.', 2600);
+    }));
+  }
+
   function openCropEditor(list, startIndex) {
     if (!window.ClaimCrop || !list || !list.length) return;
     window.ClaimCrop.edit(list, startIndex || 0, {
@@ -4740,6 +4822,8 @@
           '<button class="btn btn-ghost btn-sm" data-act="share" data-i="' + i + '">📤 공유(모바일팩스)</button>' +
           '<button class="btn btn-ghost btn-sm' + (r.drive && r.drive.ok ? ' is-on' : '') + '" data-act="drive" data-i="' + i + '">' +
             (r.drive && r.drive.ok ? '✅ 드라이브 저장됨' : '☁️ 드라이브 저장') + '</button>' +
+          '<button class="btn btn-ghost btn-sm' + (r.mobile && r.mobile.ok ? ' is-on' : '') + '" data-act="mobile" data-i="' + i + '">' +
+            (r.mobile && r.mobile.ok ? '✅ 📱 모바일 대기중' : '📱 모바일 발송용 임시저장') + '</button>' +
           '<button class="btn btn-ghost btn-sm' + (saved ? ' is-on' : '') + '" data-act="sheet" data-i="' + i + '">' +
             (saved ? '✅ 시트 저장됨' : '☁️ 시트에 기록 저장') + '</button>' +
         '</div>' +
@@ -4764,13 +4848,16 @@
       $('#btnShare').textContent = '📤 공유(모바일팩스)';
     }
     if ($('#btnDrive')) $('#btnDrive').classList.toggle('hidden', multi);
+    if ($('#btnMobileSave')) $('#btnMobileSave').classList.toggle('hidden', multi);
     if ($('#btnSheetSave')) $('#btnSheetSave').classList.toggle('hidden', multi);
     if ($('#btnLockSave')) $('#btnLockSave').classList.toggle('hidden', multi || !(list[0] && list[0].lockBlob));
     if ($('#driveStatus')) $('#driveStatus').textContent = '';
     if ($('#pdfPwNote')) $('#pdfPwNote').textContent = '☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 ' + pdfPassword() +
-      ' 로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.';
+      ' 로 잠깁니다. 📤 공유(모바일팩스)와 📱 모바일 발송 대기 임시 파일은 팩스 앱 호환을 위해 비밀번호 없는 평문이며, 임시 파일은 보낸 뒤 바로 지웁니다.';
     updateCardSheetButtons();
     updateCardDriveButtons();
+    updateCardMobileButtons();
+    if ($('#mobileStatus')) $('#mobileStatus').textContent = '';
   }
 
   /* 카드별 [시트에 기록 저장] 버튼을 저장 상태에 맞춘다 */
@@ -4930,7 +5017,7 @@
     const nb = $('#pdfPwNote');
     if (nb) {
       nb.textContent = '☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 ' + pdfPassword() +
-        ' 로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.';
+        ' 로 잠깁니다. 📤 공유(모바일팩스)와 📱 모바일 발송 대기 임시 파일은 팩스 앱 호환을 위해 비밀번호 없는 평문이며, 임시 파일은 보낸 뒤 바로 지웁니다.';
     }
   }
 
@@ -4940,6 +5027,289 @@
     const pending = state.results.map((r, i) => ({ r: r, i: i })).filter((o) => !(o.r.drive && o.r.drive.ok));
     const list = pending.length ? pending : [{ r: state.results[0], i: 0 }];   // 모두 올렸으면 첫 보험사 다시 저장(갱신)
     for (let k = 0; k < list.length; k++) await uploadResultToDrive(list[k].i, $('#btnDrive'));
+  }
+
+  /* ---------------- 📱 모바일 발송 대기 (v1.14.0) ----------------
+     PC 6단계에서 만든 **평문** PDF 를 드라이브 「보험금 청구/_모바일발송대기」에 잠시 두고,
+     핸드폰 상단 📱 에서 목록을 열어 모바일팩스로 넘긴 뒤 바로 지운다.
+     서버에는 마스터 비밀번호·주민번호를 보내지 않는다(PDF 바이트만). */
+  function accidentDateText() {
+    const el = $('#fAccidentDate');
+    const d = digitsOnly(normDateKeep(el ? el.value : ''));
+    if (d.length === 8) return d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6);
+    return el ? String(el.value || '').trim() : '';
+  }
+
+  /* 그 보험사 PDF(평문)를 임시 폴더에 올리고 대기 목록에 한 줄 적는다 */
+  async function saveMobileAt(i, btn) {
+    const r = state.results[i];
+    if (!r) return null;
+    const tpl = r.tpl || {};
+    const name = tpl.shortName || tpl.insurer || '보험사';
+    if (!sheetConnected()) {
+      toast('☁️ 구글 시트(Apps Script)를 먼저 연결해야 폰으로 넘길 수 있습니다. 같은 주소를 씁니다.', 4200);
+      openSheetModal();
+      return null;
+    }
+    if (!mobileSaveSupported()) { toast(mobileScriptOldMsg(), 4800); return null; }
+    if (!r.blob) { toast('먼저 청구서를 만드세요.'); return null; }
+    const cust = currentCustomer() || {};
+    const fileName = safeFile((r.driveName || r.name || '보험금청구서.pdf'));
+    if (btn && btn.tagName !== 'A') { btn.disabled = true; btn.textContent = '⏳ 올리는 중…'; }
+    const st = $('#mobileStatus');
+    if (st) st.textContent = '📱 드라이브 「' + DRIVE_FOLDER + '/' + MOBILE_FOLDER + '」에 임시 PDF를 올리는 중… ' + fileName;
+    try {
+      const base64 = await blobToBase64(r.blob);
+      const res = await api.saveMobile({
+        name: fileName,
+        base64: base64,
+        customer: cust.name || (r.rec && r.rec.customerName) || '',
+        insurer: name,
+        fax: tpl.fax || '',
+        accidentDate: accidentDateText()
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || '임시저장 실패');
+      r.mobile = { ok: true, id: (res.item && res.item.id) || '', name: res.name || fileName, at: new Date().toISOString(), replaced: !!res.replaced };
+      if (st) {
+        st.innerHTML = '✅ 📱 모바일 발송 대기에 올렸습니다 · ' + esc(fileName) +
+          ' — 핸드폰에서 클레임메이트를 열고 상단 <b>📱</b> 를 누르면 보낼 수 있습니다.' +
+          (res.item && res.item.fax ? ' (팩스 ' + esc(res.item.fax) + ')' : '');
+      }
+      toast('폰으로 넘길 준비가 됐습니다. 핸드폰 상단 📱 모바일 발송 대기에서 보내세요.', 4200);
+      updateCardMobileButtons();
+      refreshMobileBadge();
+      return res;
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      const needRedeploy = /알 수 없는 요청|saveMobile/i.test(msg);
+      if (st) st.innerHTML = '⚠️ 임시저장 실패 · ' + esc(needRedeploy
+        ? 'Apps Script가 saveMobile을 모릅니다 — v1.10.0 코드로 다시 배포해야 합니다. (☁️ 시트 설정 참고)'
+        : msg + ' (인터넷·Apps Script 배포 설정을 확인하세요)');
+      toast(needRedeploy ? '📱 임시저장은 Apps Script v1.10.0 재배포 뒤에 됩니다.' : '📱 임시저장에 실패했습니다.', 4400);
+      return null;
+    } finally {
+      if (btn && btn.tagName !== 'A') btn.disabled = false;
+      updateCardMobileButtons();
+    }
+  }
+
+  /* 카드별 [📱 모바일 발송용 임시저장] 버튼 상태 */
+  function updateCardMobileButtons() {
+    const wrap = $('#resultCards');
+    if (wrap) {
+      $$('[data-act="mobile"]', wrap).forEach((btn) => {
+        const r = state.results[Number(btn.dataset.i)];
+        if (!r) return;
+        const saved = !!(r.mobile && r.mobile.ok);
+        btn.textContent = saved ? '✅ 📱 모바일 대기중' : '📱 모바일 발송용 임시저장';
+        btn.classList.toggle('is-on', saved);
+        btn.disabled = false;
+      });
+    }
+    const b = $('#btnMobileSave');
+    if (b) {
+      const r = state.results[0];
+      const saved = !!(r && r.mobile && r.mobile.ok);
+      b.textContent = saved ? '✅ 📱 모바일 대기중' : '📱 모바일 발송용 임시저장';
+      b.classList.toggle('is-on', saved);
+      b.title = saved ? '다시 누르면 같은 이름의 임시 파일을 갱신합니다' : '';
+    }
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || '').replace(/^data:[^,]*,/, ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  /* 상단 📱 배지 — 대기 건수 */
+  function updateMobileBadge() {
+    const badge = $('#mobileBadge');
+    const btn = $('#btnMobile');
+    const n = (state.mobile.items || []).length;
+    if (badge) {
+      badge.textContent = n > 9 ? '9+' : String(n);
+      badge.classList.toggle('hidden', n <= 0);
+    }
+    if (btn) {
+      btn.classList.toggle('has-items', n > 0);
+      btn.title = n > 0
+        ? '📱 모바일 발송 대기 ' + n + '건 — PC에서 임시저장한 청구서를 폰에서 팩스로 보냅니다'
+        : '📱 모바일 발송 대기 (PC에서 임시저장한 청구서)';
+    }
+  }
+
+  async function refreshMobileBadge(force) {
+    if (!sheetConnected()) { state.mobile.items = []; updateMobileBadge(); return []; }
+    if (state.mobile.loading && !force) return state.mobile.items;
+    state.mobile.loading = true;
+    try {
+      const res = await api.mobilePending();
+      if (!res || !res.ok) throw new Error((res && res.error) || '목록을 읽지 못했습니다.');
+      if (res.version) state.sheet.version = String(res.version);
+      state.mobile.items = (res.items || []).filter((x) => x && x.id && x.name);
+      state.mobile.loadedAt = Date.now();
+      state.mobile.error = '';
+      updateMobileBadge();
+      return state.mobile.items;
+    } catch (e) {
+      state.mobile.error = String((e && e.message) || e);
+      updateMobileBadge();
+      return state.mobile.items;
+    } finally {
+      state.mobile.loading = false;
+      if (!$('#mobileModal').classList.contains('hidden')) renderMobileList();
+    }
+  }
+
+  function openMobileModal() {
+    $('#mobileModal').classList.remove('hidden');
+    state.mobile.openId = null;
+    renderMobileList();
+    refreshMobileBadge(true).then(() => renderMobileList());
+  }
+  function closeMobileModal() {
+    $('#mobileModal').classList.add('hidden');
+    state.mobile.openId = null;
+  }
+
+  function mobileItemRow(it) {
+    const open = state.mobile.openId === it.id;
+    const when = String(it.createdAt || '').replace('T', ' ');
+    return '<div class="mob-item' + (open ? ' is-open' : '') + '" data-id="' + esc(it.id) + '">' +
+      '<button type="button" class="mob-head" data-act="toggle">' +
+        '<span class="mob-ins">' + esc(it.insurer || '보험사') + '</span>' +
+        '<span class="mob-name">' + esc(it.customer || '') + '</span>' +
+        '<span class="mob-meta">' + esc([it.accidentDate ? '사고일 ' + it.accidentDate : '', when].filter(Boolean).join(' · ')) + '</span>' +
+        '<span class="mob-chev">' + (open ? '▴' : '▾') + '</span>' +
+      '</button>' +
+      (open
+        ? '<div class="mob-body">' +
+            '<div class="mob-file">📄 ' + esc(it.name) + '</div>' +
+            (it.fax
+              ? '<div class="mob-fax"><b>📠 ' + esc(it.fax) + '</b>' +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-act="fax">번호 복사</button></div>'
+              : '<p class="mini-note">보험사 팩스번호가 없습니다 — 보험사 홈페이지에서 확인하세요.</p>') +
+            '<button type="button" class="btn btn-primary mob-share" data-act="share">📤 공유(모바일팩스)</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm mob-del" data-act="del">🗑 발송완료 · 임시파일 삭제</button>' +
+            '<p class="mini-note">📤 공유가 끝나면 드라이브 임시 PDF와 이 목록에서 <b>자동으로 지웁니다</b>. 팩스번호는 공유 전에 클립보드에 복사됩니다.</p>' +
+          '</div>'
+        : '') +
+    '</div>';
+  }
+
+  function renderMobileList() {
+    const box = $('#mobileList');
+    const note = $('#mobileNote');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!sheetConnected()) {
+      box.innerHTML = '<div class="mob-empty">' +
+        '<strong>이 기기에서 ☁️ 구글 시트를 한 번 연결해야 목록이 보입니다.</strong>' +
+        '<p>PC에서 쓰는 Apps Script 웹앱 URL을 그대로 붙여넣으면 됩니다. (⚙️ 설정 또는 상단 ☁️)</p>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-act="connect">☁️ 연동 설정 열기</button>' +
+        '</div>';
+      if (note) note.textContent = '';
+      return;
+    }
+    if (state.mobile.loading && !state.mobile.items.length) {
+      box.innerHTML = '<p class="mob-loading">⏳ 대기 목록을 불러오는 중…</p>';
+      return;
+    }
+    if (state.mobile.error && !state.mobile.items.length) {
+      box.innerHTML = '<div class="mob-empty"><strong>목록을 불러오지 못했습니다</strong><p>' + esc(state.mobile.error) +
+        '</p><button type="button" class="btn btn-ghost btn-sm" data-act="reload">🔄 다시 시도</button></div>';
+      return;
+    }
+    if (!state.mobile.items.length) {
+      box.innerHTML = '<div class="mob-empty"><strong>대기 중인 청구서가 없습니다.</strong>' +
+        '<p>PC에서 6단계 발행 화면의 <b>📱 모바일 발송용 임시저장</b>을 누르면 여기에 나타납니다.</p></div>';
+      return;
+    }
+    box.innerHTML = state.mobile.items.map(mobileItemRow).join('');
+    if (note) {
+      note.textContent = '대기 ' + state.mobile.items.length + '건 · ' +
+        (state.mobile.loadedAt ? '불러온 시각 ' + new Date(state.mobile.loadedAt).toLocaleTimeString('ko-KR') : '') +
+        ' · 보낸 파일은 자동으로 지워집니다.';
+    }
+  }
+
+  async function deleteMobileItem(id, opts) {
+    const o = opts || {};
+    const res = await api.deleteMobilePending(id);
+    if (!res || !res.ok) throw new Error((res && res.error) || '삭제하지 못했습니다.');
+    state.mobile.items = state.mobile.items.filter((x) => x.id !== id);
+    if (state.mobile.openId === id) state.mobile.openId = null;
+    updateMobileBadge();
+    renderMobileList();
+    if (!o.silent) toast('드라이브 임시 파일과 대기 목록에서 지웠습니다.', 3000);
+    return res;
+  }
+
+  async function deleteMobileItemAsk(id, btn) {
+    const it = state.mobile.items.find((x) => x.id === id) || {};
+    const ok = await askConfirm(
+      '「' + (it.name || '임시 PDF') + '」를 지울까요?\n드라이브 임시 파일이 휴지통으로 가고 대기 목록에서도 사라집니다. (이미 팩스로 보냈다면 지워도 됩니다)',
+      { title: '발송완료 · 임시파일 삭제', okText: '지우기' }
+    );
+    if (!ok) return;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 지우는 중…'; }
+    try {
+      await deleteMobileItem(id, {});
+    } catch (e) {
+      toast(String((e && e.message) || e), 4200);
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '🗑 발송완료 · 임시파일 삭제'; }
+    }
+  }
+
+  /* 📤 공유(모바일팩스) — Apps Script 에서 평문 PDF 를 받아 File 로 만들어 넘긴다.
+     공유가 정상 종료되면 드라이브 임시 파일과 대기 행을 자동 삭제한다(보안). */
+  async function shareMobileItem(id, btn) {
+    const it = state.mobile.items.find((x) => x.id === id);
+    if (!it) return;
+    if (state.mobile.busy) { toast('지금 다른 파일을 준비하고 있습니다. 잠시만 기다려 주세요.'); return; }
+    state.mobile.busy = id;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ PDF 받는 중…'; }
+    try {
+      if (it.fax) {
+        const ok = await copyText(it.fax);
+        if (ok) toast((it.insurer || '보험사') + ' : ' + it.fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요', 3600);
+      }
+      const res = await api.mobilePdf(id);
+      if (!res || !res.ok) throw new Error((res && res.error) || 'PDF를 받지 못했습니다.');
+      const fname = res.name || it.name;
+      const file = new File([base64ToBytes(res.base64)], fname, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: fname });
+        } catch (e) {
+          const cancelled = e && (e.name === 'AbortError' || /cancel|취소/i.test(String(e.message || e)));
+          toast(cancelled ? '공유를 취소했습니다. 임시 파일은 그대로 두었습니다.'
+                          : '공유 창을 열지 못했습니다: ' + ((e && e.message) || e), 3800);
+          return;
+        }
+        try {
+          await deleteMobileItem(id, { silent: true });
+          toast('📤 모바일팩스로 넘겼습니다. 드라이브 임시 파일과 대기 목록을 지웠습니다.', 4200);
+        } catch (e2) {
+          toast('공유는 됐습니다. 임시 파일은 지우지 못했습니다 — [발송완료·임시파일 삭제]를 눌러 주세요.', 4600);
+        }
+        return;
+      }
+      // Web Share 미지원(PC·임베드): 파일을 저장해 주고, 보낸 뒤 삭제 버튼을 쓰게 안내
+      const url = URL.createObjectURL(new Blob([base64ToBytes(res.base64)], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = fname;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+      toast('이 화면에서는 바로 공유가 안 됩니다. PDF를 저장했으니 폰에서 보낸 뒤 [발송완료·임시파일 삭제]를 눌러 주세요.', 5200);
+    } catch (e) {
+      toast(String((e && e.message) || e), 4400);
+    } finally {
+      state.mobile.busy = '';
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '📤 공유(모바일팩스)'; }
+    }
   }
 
   /* 카드별 [시트에 기록 저장] — 그 보험사 건만 저장 */
@@ -5632,6 +6002,36 @@
     });
     $('#impOpenSheet').addEventListener('click', () => { closeImportModal(); openSheetModal(); });
 
+    // 📱 모바일 발송 대기 (v1.14.0)
+    $('#btnMobile').addEventListener('click', openMobileModal);
+    $('#mobClose').addEventListener('click', closeMobileModal);
+    $('#mobReload').addEventListener('click', () => { refreshMobileBadge(true).then(() => renderMobileList()); });
+    $('#mobileList').addEventListener('click', (ev) => {
+      const el = ev.target.closest('[data-act]');
+      if (!el) return;
+      const act = el.dataset.act;
+      if (act === 'connect') { closeMobileModal(); openSheetModal(); return; }
+      if (act === 'reload') { refreshMobileBadge(true).then(() => renderMobileList()); return; }
+      const item = el.closest('[data-id]');
+      const id = item ? item.dataset.id : '';
+      if (!id) return;
+      if (act === 'toggle') {
+        state.mobile.openId = state.mobile.openId === id ? null : id;
+        renderMobileList();
+      } else if (act === 'fax') {
+        const it = state.mobile.items.find((x) => x.id === id);
+        if (!it || !it.fax) return;
+        copyText(it.fax).then((ok) => toast(ok
+          ? (it.insurer || '보험사') + ' : ' + it.fax + ' 복사됨 — 모바일팩스 수신번호 칸에 붙여넣기 하세요'
+          : '복사가 안 되면 화면의 번호를 직접 입력하세요', 3800));
+      } else if (act === 'share') {
+        shareMobileItem(id, el);
+      } else if (act === 'del') {
+        deleteMobileItemAsk(id, el);
+      }
+    });
+
+    initDropZone();
     // 발행 시 시트 자동 저장 설정
     $('#chkSheetAuto').addEventListener('change', (e) => {
       state.settings.sheetAuto = e.target.checked;
@@ -5747,6 +6147,7 @@
 
     $('#btnGenerate').addEventListener('click', generate);
     $('#btnDrive').addEventListener('click', saveCurrentToDrive);
+    if ($('#btnMobileSave')) $('#btnMobileSave').addEventListener('click', () => saveMobileAt(0, $('#btnMobileSave')));
     if ($('#btnSheetSave')) $('#btnSheetSave').addEventListener('click', saveCurrentClaim);
     if ($('#btnLockSave')) $('#btnLockSave').addEventListener('click', () => saveLockedAt(0));
     $('#btnShare').addEventListener('click', sharePdf);
@@ -5774,6 +6175,8 @@
         saveResultToSheetAt(i, btn);
       } else if (btn.dataset.act === 'drive') {
         uploadResultToDrive(i, btn);
+      } else if (btn.dataset.act === 'mobile') {
+        saveMobileAt(i, btn);
       } else if (btn.dataset.act === 'lock') {
         saveLockedAt(i);
       } else if (btn.dataset.act === 'fax') {
@@ -5795,7 +6198,8 @@
       if (el) el.addEventListener('change', () => { if (state.step === 6) renderSummary(); });
     });
 
-    if (api.enabled()) checkSheetOnLoad();
+    if (api.enabled()) checkSheetOnLoad().then(() => refreshMobileBadge());
+    else updateMobileBadge();
   }
 
   document.addEventListener('DOMContentLoaded', init);

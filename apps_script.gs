@@ -1,5 +1,5 @@
 /*************************************************************
- * 클레임메이트 · 구글 시트 중계 스크립트 (v1.9.0)  — 저장소 공용판
+ * 클레임메이트 · 구글 시트 중계 스크립트 (v1.10.0)  — 저장소 공용판
  * 시트: 「클레임메이트 고객·청구 관리」
  *   탭1 고객정보 / 탭2 청구이력
  * -----------------------------------------------------------
@@ -11,6 +11,20 @@
  *  · POST {action:'encryptAll'}   → 기존 평문 행을 한 번에 암호화 (v1.8.0)
  *  · POST {action:'savePdf'}      → PDF(잠금본)를 드라이브 「보험금 청구」 폴더에 저장 (v1.9.0)
  *  · GET/POST {action:'updateClaimStatus'} → 청구이력 1행의 진행상태·진행메모 수정 (v1.6.0)
+ *  · POST {action:'saveMobile'}   → 평문 PDF를 「보험금 청구/_모바일발송대기」에 임시 저장 + 시트 대기 목록 1행 (v1.10.0)
+ *  · GET  {action:'mobilePending'} → 모바일 발송 대기 목록 (v1.10.0)
+ *  · POST {action:'mobilePdf'}    → 대기 중인 평문 PDF 를 base64 로 읽기 (v1.10.0)
+ *  · POST {action:'deleteMobilePending'} → 임시 PDF 휴지통 + 대기 목록 행 삭제 (v1.10.0)
+ *
+ *  ★ v1.10.0 모바일 발송 대기 (PC 에서 만들고 폰에서 팩스) ★
+ *    PC 6단계에서 「📱 모바일 발송용 임시저장」을 누르면 **비밀번호 없는 평문 PDF**를
+ *    드라이브 「보험금 청구」 아래 「_모바일발송대기」 폴더에 두고, 시트 「모바일발송대기」 탭에
+ *    id·고객명·보험사·팩스번호·사고일·파일명·fileId·생성일시를 적습니다.
+ *    핸드폰 앱이 그 PDF를 base64 로 받아 모바일팩스로 넘기고, **공유가 끝나면(또는 사용자가
+ *    「발송완료·임시파일 삭제」를 누르면) 파일을 휴지통으로 보내고 행을 지웁니다.**
+ *    → 「보험금 청구」 폴더에는 기존 552300 잠금본만 남습니다.
+ *    · 같은 파일명으로 다시 임시저장하면 이전 임시 파일을 지우고 그 행을 갱신합니다(중복 없음).
+ *    · 이 대기 폴더의 PDF 는 **평문**입니다. 폰으로 넘긴 뒤 바로 지우도록 앱이 안내합니다.
  *
  *  ★ v1.9.0 드라이브 보관함 ★
  *    앱이 만든 잠금 PDF(열기 비밀번호 552300, 브라우저에서 암호화)를 base64 로 받아
@@ -47,9 +61,11 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.9.0';
+var VERSION = '1.10.0';
 
 var DRIVE_FOLDER = '보험금 청구';            // PDF 보관함 폴더 이름 (v1.9.0)
+var MOBILE_FOLDER = '_모바일발송대기';       // 그 아래 임시 평문 PDF 폴더 (v1.10.0)
+var T_MOBILE = '모바일발송대기';             // 시트 탭 이름 (v1.10.0)
 var DRIVE_FOLDER_PROP = 'CLAIM_PDF_FOLDER_ID';
 var MAX_PDF_BASE64 = 32 * 1024 * 1024;      // base64 글자 수 상한 (문서 한도 50MB 에 여유를 둔 값)
 
@@ -60,7 +76,9 @@ var HEADERS = {
   '고객정보': ['이름', '주민등록번호', '전화번호', '주소', '직업', '은행명', '계좌번호', '메모', '등록일', '수정일', '가족대표',
                HASH_COL, ENC_COL],
   '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각',
-               '진행상태', '진행메모', ENC_COL]
+               '진행상태', '진행메모', ENC_COL],
+  // v1.10.0 — PC 에서 임시저장한 모바일 발송 대기 (평문 PDF 한 건당 1행)
+  '모바일발송대기': ['id', '고객명', '보험사', '팩스번호', '사고일', '파일명', 'fileId', '생성일시']
 };
 // 글자로 보관해야 하는 열 (앞자리 0 보존)
 var TEXT_COLS = {
@@ -576,6 +594,180 @@ function savePdf_(b) {
   };
 }
 
+/* ---------------- 모바일 발송 대기 (v1.10.0) -------------
+   PC 에서 만든 **평문** PDF 를 「보험금 청구/_모바일발송대기」에 잠시 두고,
+   핸드폰 앱이 base64 로 받아 모바일팩스로 넘긴 뒤 바로 지운다.
+   · 목록은 시트 「모바일발송대기」 탭의 메타데이터로만 관리한다.
+   · 폴더를 찾지 못하면 「보험금 청구」 아래에 새로 만든다. */
+function mobileFolder_() {
+  var base = claimPdfFolder_(DRIVE_FOLDER);
+  var it = base.getFoldersByName(MOBILE_FOLDER);
+  while (it.hasNext()) {
+    var f = it.next();
+    if (!f.isTrashed()) return f;
+  }
+  return base.createFolder(MOBILE_FOLDER);
+}
+
+function mobileItems_() {
+  var sh = getSheet_(T_MOBILE);
+  return readRows_(sh, HEADERS[T_MOBILE]).map(function (o) {
+    return {
+      row: o._row,
+      id: str_(o['id']),
+      customer: str_(o['고객명']),
+      insurer: str_(o['보험사']),
+      fax: str_(o['팩스번호']),
+      accidentDate: fmtDate_(o['사고일']),
+      name: str_(o['파일명']),
+      fileId: str_(o['fileId']),
+      createdAt: fmtStamp_(o['생성일시'])
+    };
+  }).filter(function (i) { return i.id && i.name; });
+}
+
+function listMobile_() {
+  var items = mobileItems_();
+  items.reverse();                       // 최근에 임시저장한 것이 위로
+  return { ok: true, app: 'claimmate-sheet', version: VERSION,
+           count: items.length, items: items, at: nowDates_().stamp };
+}
+
+/* POST {action:'saveMobile', name, base64, customer, insurer, fax, accidentDate}
+   → 평문 PDF 를 임시 폴더에 저장하고 대기 목록에 1행 적는다. 같은 파일명이면 갱신. */
+function saveMobile_(b) {
+  var name = safeFileName_(b && b.name);
+  if (!name) return { ok: false, error: '파일 이름이 없습니다.' };
+  if (name.slice(-4).toLowerCase() !== '.pdf') name += '.pdf';
+  var b64 = String((b && b.base64) || '').replace(/^data:[^,]*,/, '');
+  if (!b64) return { ok: false, error: 'PDF 데이터가 없습니다.' };
+  if (b64.length > MAX_PDF_BASE64) {
+    return { ok: false, error: 'PDF가 너무 큽니다(' + Math.round(b64.length * 0.75 / 1048576) + 'MB) — 24MB 이하로 나눠 주세요.' };
+  }
+  var bytes;
+  try { bytes = Utilities.base64Decode(b64); } catch (x) {
+    return { ok: false, error: 'PDF 데이터를 읽지 못했습니다: ' + x };
+  }
+  if (!bytes || !bytes.length) return { ok: false, error: 'PDF 데이터가 비어 있습니다.' };
+  if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== '%PDF') {
+    return { ok: false, error: 'PDF 파일이 아닙니다.' };
+  }
+
+  var folder = mobileFolder_();
+  /* 같은 이름이 있으면 휴지통으로 보내고 새로 만든다 (DriveApp.setContent 는 글자만 지원) */
+  var olds = [];
+  var it0 = folder.getFilesByName(name);
+  while (it0.hasNext()) olds.push(it0.next());
+  olds.forEach(function (f0) {
+    try { f0.setTrashed(true); } catch (x) { /* 지울 수 없으면 그냥 새로 만든다 */ }
+  });
+  var file = folder.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+  var fileId = file.getId();
+
+  var dates = nowDates_();
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    var sh = getSheet_(T_MOBILE);
+    var H = HEADERS[T_MOBILE];
+    var map = headerMap_(sh, H);
+    var rows = readRows_(sh, H);
+    var same = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (str_(rows[i]['파일명']) === name) { same = rows[i]; break; }
+    }
+    var id = same ? (str_(same['id']) || Utilities.getUuid()) : Utilities.getUuid();
+    var vals = {
+      'id': id, '고객명': str_(b.customer), '보험사': str_(b.insurer),
+      '팩스번호': str_(b.fax), '사고일': fmtDate_(b.accidentDate),
+      '파일명': name, 'fileId': fileId, '생성일시': dates.stamp
+    };
+    var row = 0;
+    if (same) {
+      Object.keys(vals).forEach(function (k) {
+        var col = map[k];
+        if (col >= 0) sh.getRange(same._row, col + 1).setValue(vals[k]);
+      });
+      row = same._row;
+    } else {
+      row = appendRowByHeaders_(sh, T_MOBILE, vals);
+    }
+    return {
+      ok: true, app: 'claimmate-sheet', version: VERSION, replaced: !!same, row: row,
+      folder: DRIVE_FOLDER + '/' + MOBILE_FOLDER,
+      item: { id: id, customer: vals['고객명'], insurer: vals['보험사'], fax: vals['팩스번호'],
+              accidentDate: vals['사고일'], name: name, fileId: fileId, createdAt: dates.stamp },
+      size: bytes.length
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+/* POST {action:'mobilePdf', id} — 대기 중인 평문 PDF 를 base64 로 돌려준다 */
+function mobilePdf_(b) {
+  var id = str_(b && b.id);
+  var fileId0 = str_(b && b.fileId);
+  if (!id && !fileId0) return { ok: false, error: 'id 가 없습니다.' };
+  var items = mobileItems_();
+  var hit = null;
+  for (var i = 0; i < items.length; i++) {
+    if ((id && items[i].id === id) || (!id && fileId0 && items[i].fileId === fileId0)) { hit = items[i]; break; }
+  }
+  if (!hit) return { ok: false, error: '대기 목록에서 찾지 못했습니다. 새로고침 해 보세요.' };
+  var fid = hit.fileId || fileId0;
+  if (!fid) return { ok: false, error: '파일 ID가 없습니다.' };
+  var file;
+  try {
+    file = DriveApp.getFileById(fid);
+  } catch (x) {
+    return { ok: false, error: '드라이브에서 임시 PDF를 찾지 못했습니다(이미 지웠을 수 있습니다).' };
+  }
+  if (file.isTrashed()) return { ok: false, error: '임시 PDF가 이미 휴지통에 있습니다.' };
+  var bytes = file.getBlob().getBytes();
+  if (!bytes || !bytes.length) return { ok: false, error: '임시 PDF가 비어 있습니다.' };
+  if (bytes.length > MAX_PDF_BASE64 * 0.75) {
+    return { ok: false, error: 'PDF가 너무 큽니다(' + Math.round(bytes.length / 1048576) + 'MB) — PC 에서 다시 임시저장 해 주세요.' };
+  }
+  return {
+    ok: true, app: 'claimmate-sheet', version: VERSION, id: hit.id, name: hit.name,
+    insurer: hit.insurer, fax: hit.fax, mimeType: 'application/pdf', size: bytes.length,
+    base64: Utilities.base64Encode(bytes)
+  };
+}
+
+/* POST {action:'deleteMobilePending', id} — 임시 PDF 를 휴지통으로 보내고 대기 목록 행을 지운다 */
+function deleteMobile_(b) {
+  var id = str_(b && b.id);
+  var fileId0 = str_(b && b.fileId);
+  var name0 = str_(b && b.name);
+  if (!id && !fileId0 && !name0) return { ok: false, error: 'id 가 없습니다.' };
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    var sh = getSheet_(T_MOBILE);
+    var H = HEADERS[T_MOBILE];
+    var rows = readRows_(sh, H);
+    var hit = null;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if ((id && str_(r['id']) === id) || (!id && fileId0 && str_(r['fileId']) === fileId0) ||
+          (!id && !fileId0 && name0 && str_(r['파일명']) === name0)) { hit = r; break; }
+    }
+    if (!hit) return { ok: true, deleted: false, error: '대기 목록에 없습니다.' };
+    var fid = str_(hit['fileId']) || fileId0;
+    var trashed = false;
+    if (fid) {
+      try { DriveApp.getFileById(fid).setTrashed(true); trashed = true; } catch (x) { /* 이미 지운 파일 */ }
+    }
+    sh.deleteRow(hit._row);
+    return { ok: true, app: 'claimmate-sheet', version: VERSION, deleted: true, trashed: trashed,
+             id: str_(hit['id']), name: str_(hit['파일명']) };
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
 /* ---------------- 웹앱 ---------------- */
 function doGet(e) {
   var p = (e && e.parameter) || {};
@@ -595,6 +787,9 @@ function doGet(e) {
       var history = listHistory_(p.limit);
       return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
                      count: history.length, history: history }, callback);
+    }
+    if (action === 'mobilePending') {
+      return json_(listMobile_(), callback);
     }
     if (action === 'saveClaim') {
       // POST가 막히는 환경(사내망·구형 브라우저)을 위한 GET 저장 경로 (JSONP)
@@ -641,6 +836,30 @@ function doPost(e) {
   if (action0 === 'savePdf') {
     try {
       return json_(savePdf_(body));
+    } catch (err) {
+      return json_({ ok: false, error: String(err) });
+    }
+  }
+
+  /* v1.10.0 — 모바일 발송 대기. 파일 업로드/읽기/삭제는 무거워서 시트 락 밖에서 처리하고,
+     안에서 필요한 시트 행 작업만 함수가 직접 짧게 락을 잡는다. */
+  if (action0 === 'saveMobile') {
+    try {
+      return json_(saveMobile_(body));
+    } catch (err) {
+      return json_({ ok: false, error: String(err) });
+    }
+  }
+  if (action0 === 'mobilePdf') {
+    try {
+      return json_(mobilePdf_(body));
+    } catch (err) {
+      return json_({ ok: false, error: String(err) });
+    }
+  }
+  if (action0 === 'deleteMobilePending') {
+    try {
+      return json_(deleteMobile_(body));
     } catch (err) {
       return json_({ ok: false, error: String(err) });
     }
@@ -765,8 +984,12 @@ function updateClaimStatus_(b) {
 function setup() {
   var c = getSheet_(T_CUSTOMERS);
   var h = getSheet_(T_HISTORY);
+  var m = getSheet_(T_MOBILE);   // v1.10.0 — 모바일 발송 대기
   styleHeader_(c, HEADERS[T_CUSTOMERS].length);
   styleHeader_(h, HEADERS[T_HISTORY].length);
+  styleHeader_(m, HEADERS[T_MOBILE].length);
+  m.setColumnWidth(6, 260);
+  m.setColumnWidth(8, 160);
   c.setColumnWidths(1, 10, 120);
   c.setColumnWidth(2, 140);
   c.setColumnWidth(4, 300);

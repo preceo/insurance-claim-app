@@ -898,3 +898,61 @@ body.crop-open { overflow: hidden; }
 .badge-enc { margin-left: auto; font-size: 10.5px; font-weight: 700; color: #0b6b3a; background: #e3f6e9; border-radius: 999px; padding: 2px 8px; }
 .sheet-enc-box .row-btns { margin-top: 8px; flex-wrap: wrap; }
 .hist-badge.enc { background: #eef4ff; color: #2b4f8a; }
+
+/* ===== 📱 모바일 발송 대기 (v1.14.0) ===== */
+.mob-btn { position: relative; }
+.mob-btn.has-items { background: rgba(25,169,139,.28); border-color: rgba(25,169,139,.7); }
+.mob-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: #ff5c5c; color: #fff; font-size: 10px; font-weight: 800;
+  line-height: 16px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.28);
+}
+.mob-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.mob-item { border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden; }
+.mob-item.is-open { border-color: #b9e3d8; box-shadow: 0 2px 10px rgba(14,124,102,.08); }
+.mob-head {
+  display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "ins name chev" "ins meta chev";
+  gap: 0 8px; align-items: center; width: 100%; padding: 11px 12px; text-align: left;
+  background: none; border: 0; cursor: pointer; font: inherit;
+}
+.mob-ins {
+  grid-area: ins; padding: 3px 8px; border-radius: 8px; background: #eef4ff; color: #2b4f8a;
+  font-size: 11px; font-weight: 800; white-space: nowrap;
+}
+.mob-name { grid-area: name; font-size: 13.5px; font-weight: 700; color: var(--navy); }
+.mob-meta { grid-area: meta; font-size: 11px; color: var(--muted); }
+.mob-chev { grid-area: chev; font-size: 12px; color: var(--muted); }
+.mob-body { padding: 0 12px 12px; border-top: 1px dashed var(--line); margin-top: 2px; }
+.mob-file { margin: 10px 0; font-size: 12px; color: #2b3d52; word-break: break-all; }
+.mob-fax {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 11px; border-radius: 10px; background: #f4f8fb; border: 1px solid #dde6ef;
+}
+.mob-fax b { font-size: 14.5px; color: var(--navy); letter-spacing: .3px; }
+.mob-share { width: 100%; margin: 10px 0 6px; }
+.mob-del { width: 100%; color: #b23b3b; border-color: #f0d2d2; }
+.mob-empty, .mob-loading {
+  padding: 18px 14px; border: 1px dashed #d3dde8; border-radius: 12px; background: #fbfdff;
+  text-align: center; color: var(--muted); font-size: 12.5px;
+}
+.mob-empty strong { display: block; margin-bottom: 6px; color: var(--navy); font-size: 13.5px; }
+.mob-empty p { margin: 0 0 10px; line-height: 1.5; }
+
+/* ===== 드래그 앤 드롭 (v1.14.0) ===== */
+.drop-zone { position: relative; display: block; border-radius: 16px; }
+.drop-zone .upload-box { transition: border-radius .15s ease, background .15s ease; }
+.drop-hint {
+  margin: 8px 0 0; text-align: center; font-size: 11.5px; color: var(--muted); line-height: 1.45;
+}
+.drop-zone.is-drag { outline: 3px solid rgba(14,124,102,.5); outline-offset: 2px; border-radius: 16px; }
+.drop-zone.is-drag .upload-box {
+  border-color: var(--accent); background: var(--accent-soft); border-style: solid;
+  box-shadow: inset 0 0 0 2px rgba(14,124,102,.12);
+}
+.drop-zone.is-drag .drop-hint { color: var(--accent); font-weight: 700; }
+.drop-zone.is-drag .upload-icon { transform: scale(1.12); }
+@media (max-width: 430px) {
+  .top-actions { gap: 5px; }
+  .brand-text span { display: none; }
+  .icon-btn { width: 34px; height: 34px; }
+}
