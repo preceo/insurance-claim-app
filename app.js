@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.14.1)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.14.2)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -45,6 +45,8 @@
    - v1.14.1: 현대해상 1p·5p 수정 — 피보험자·계약자 성명과 예금주를 칸 가운데로, 안내방법 '문자' 기본 체크,
               치료경위에서 '[진단명]' 접두어를 빼고 줄을 조금 위로 올려 아래 경계선·교통사고 칸을 가리지 않게,
               5p 동의일자(2026/12/09)와 동의자 본인 성명·서명, 만 14세 미만이면 법정대리인 성명·서명까지 기재
+   - v1.14.2: 현대해상 1p '보험금 처리안내' 의 성명·연락처 — 안내대상(계약자·피보험자)을 고르면 그 사람 성명을
+              칸 가운데에, 연락처를 점선 11칸에 한 자리씩(02-1234-5678 같은 10자리는 인쇄된 '-' 묶음에 맞춰) 기재
    ============================================================ */
 (function () {
   'use strict';
@@ -56,7 +58,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.14.1';
+  const APP_VERSION = '1.14.2';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -4419,6 +4421,22 @@
                 : (f.from === 'beneficiaryRrn' ? (sameParty ? rrn : cRrnDigits) : rrn))));
         const centers = f.centers || [];
         if (!src) continue;
+        // 인쇄된 '-' 로 나뉜 칸 묶음(f.groups, 예: [3,4,4])에 맞춰 한 칸씩 — 02-1234-5678 같은 10자리도 제 묶음에 (v1.14.2)
+        if (Array.isArray(f.groups) && f.groups.length) {
+          const parts = String(formatPhoneKR(src)).split(/\D+/).filter(Boolean);
+          const span = f.groups.reduce((a, b) => a + b, 0);
+          if (parts.length === f.groups.length && span <= centers.length) {
+            let bi = 0;
+            parts.forEach((g, gi) => {
+              g.slice(0, f.groups[gi]).split('').forEach((ch, i) => {
+                const w = font.widthOfTextAtSize(ch, f.size);
+                page.drawText(ch, { x: centers[bi + i] - w / 2, y: baseY, size: f.size, font, color: ink });
+              });
+              bi += f.groups[gi];
+            });
+            continue;
+          }
+        }
         if (f.from === 'phone' && src.length !== centers.length) {
           const fallback = formatPhoneKR(cust.phone);
           const sz = fitSize(font, fallback, f.size, f.fallbackMaxWidth);
