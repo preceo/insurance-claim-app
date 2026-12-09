@@ -15,6 +15,8 @@
  *  · GET  {action:'mobilePending'} → 모바일 발송 대기 목록 (v1.10.0)
  *  · POST {action:'mobilePdf'}    → 대기 중인 평문 PDF 를 base64 로 읽기 (v1.10.0)
  *  · POST {action:'deleteMobilePending'} → 임시 PDF 휴지통 + 대기 목록 행 삭제 (v1.10.0)
+ *  · GET  ?action=pending    → 청구대기 목록 (틱틱 #보험금 대기 건 · 진행 상태) (v1.11.0)
+ *  · POST {action:'updatePending'} → 청구대기 1행의 상태(ready/filed/reviewing/paid) 변경 (v1.11.0)
  *
  *  ★ v1.10.0 모바일 발송 대기 (PC 에서 만들고 폰에서 팩스) ★
  *    PC 6단계에서 「📱 모바일 발송용 임시저장」을 누르면 **비밀번호 없는 평문 PDF**를
@@ -61,7 +63,8 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var VERSION = '1.10.0';
+var T_PENDING = '청구대기';                  // 틱틱 #보험금 → 청구 대기·진행 추적 (v1.11.0)
+var VERSION = '1.11.0';
 
 var DRIVE_FOLDER = '보험금 청구';            // PDF 보관함 폴더 이름 (v1.9.0)
 var MOBILE_FOLDER = '_모바일발송대기';       // 그 아래 임시 평문 PDF 폴더 (v1.10.0)
@@ -78,12 +81,15 @@ var HEADERS = {
   '청구이력': ['접수일자', '이름', '주민등록번호', '보험사', '치료구분', '사고일', '병원명', '진단명', '메모', '등록시각',
                '진행상태', '진행메모', ENC_COL],
   // v1.10.0 — PC 에서 임시저장한 모바일 발송 대기 (평문 PDF 한 건당 1행)
-  '모바일발송대기': ['id', '고객명', '보험사', '팩스번호', '사고일', '파일명', 'fileId', '생성일시']
+  '모바일발송대기': ['id', '고객명', '보험사', '팩스번호', '사고일', '파일명', 'fileId', '생성일시'],
+  // v1.11.0 — 틱틱 #보험금으로 들어온 청구 대기·진행 건 (상태: ready/filed/reviewing/paid)
+  '청구대기': ['id', '이름', '사유', '보험사', '메모', '예정일', '상태', '등록일', '출처', '접수일', '지급일', '갱신일']
 };
 // 글자로 보관해야 하는 열 (앞자리 0 보존)
 var TEXT_COLS = {
   '고객정보': [2, 3, 7],   // 주민등록번호, 전화번호, 계좌번호
-  '청구이력': [3]          // 주민등록번호
+  '청구이력': [3],         // 주민등록번호
+  '청구대기': [6, 8, 10, 11, 12]   // 예정일, 등록일, 접수일, 지급일, 갱신일 (날짜 글자 그대로)
 };
 
 /* ---------------- 공통 ---------------- */
@@ -768,6 +774,83 @@ function deleteMobile_(b) {
   }
 }
 
+/* ---------------- 청구대기 (v1.11.0) ----------------
+   틱틱 #보험금 으로 들어온 청구 대기·진행 건을 읽고 상태만 바꾼다.
+   상태값은 앱과 시트가 그대로 나눠 쓰는 영문 4단계:
+     ready(시작 전) · filed(청구 완료) · reviewing(진행 중) · paid(지급 완료)
+   고객 이름·사유는 시트에만 있고 공개 저장소에는 남기지 않는다. */
+var PENDING_STATES = ['ready', 'filed', 'reviewing', 'paid'];
+
+function listPending_() {
+  var sh = getSheet_(T_PENDING);
+  var rows = readRows_(sh, HEADERS[T_PENDING]).map(function (o) {
+    return {
+      row: o._row,
+      id: str_(o['id']),
+      name: str_(o['이름']),
+      reason: str_(o['사유']),
+      insurers: str_(o['보험사']),
+      memo: str_(o['메모']),
+      due: fmtDate_(o['예정일']),
+      state: str_(o['상태']) || 'ready',
+      created: fmtDate_(o['등록일']),
+      source: str_(o['출처']),
+      filedAt: fmtDate_(o['접수일']),
+      paidAt: fmtDate_(o['지급일']),
+      updatedAt: fmtStamp_(o['갱신일'])
+    };
+  }).filter(function (p) { return p.name || p.reason; });
+  // 상태 글자가 비었거나 낯설면 '시작 전'으로 본다
+  rows.forEach(function (p) {
+    if (PENDING_STATES.indexOf(p.state) < 0) p.state = 'ready';
+  });
+  return rows;
+}
+
+function updatePending_(b) {
+  var id = str_(b && b.id);
+  var state = str_(b && b.state);
+  var rowHint = Number((b && b.row) || 0);
+  if (PENDING_STATES.indexOf(state) < 0) {
+    return { ok: false, error: '알 수 없는 상태: ' + state };
+  }
+  var sh = getSheet_(T_PENDING);
+  var headers = HEADERS[T_PENDING];
+  var map = headerMap_(sh, headers);
+  if (map['상태'] < 0) return { ok: false, error: '청구대기 탭에 상태 열이 없습니다.' };
+  var rows = readRows_(sh, headers);
+  var hit = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (id && str_(rows[i]['id']) === id) { hit = rows[i]; break; }
+  }
+  if (!hit && rowHint > 1) {
+    for (var j = 0; j < rows.length; j++) {
+      if (Number(rows[j]._row) === rowHint) { hit = rows[j]; break; }
+    }
+  }
+  if (!hit) return { ok: false, error: '청구대기에서 그 건을 찾지 못했습니다: ' + (id || rowHint) };
+
+  var today = nowDates_().day;
+  sh.getRange(hit._row, map['상태'] + 1).setValue(state);
+  // 접수일은 처음 filed 가 된 날을 남기고, 뒤에 상태를 오가도 지우지 않는다
+  if (state === 'filed' && map['접수일'] >= 0 && !fmtDate_(hit['접수일'])) {
+    sh.getRange(hit._row, map['접수일'] + 1).setValue(today);
+  }
+  if (state === 'paid' && map['지급일'] >= 0) {
+    sh.getRange(hit._row, map['지급일'] + 1).setValue(today);
+  }
+  if (state !== 'paid' && state !== 'filed' && map['지급일'] >= 0) {
+    // 지급 완료에서 되돌리면 지급일을 비운다
+    if (state === 'reviewing' || state === 'ready') sh.getRange(hit._row, map['지급일'] + 1).setValue('');
+  }
+  if (map['갱신일'] >= 0) sh.getRange(hit._row, map['갱신일'] + 1).setValue(nowDates_().stamp);
+  return {
+    ok: true, app: 'claimmate-sheet', version: VERSION,
+    id: str_(hit['id']), row: hit._row, state: state,
+    filedAt: fmtDate_(hit['접수일']) || (state === 'filed' ? today : '')
+  };
+}
+
 /* ---------------- 웹앱 ---------------- */
 function doGet(e) {
   var p = (e && e.parameter) || {};
@@ -790,6 +873,11 @@ function doGet(e) {
     }
     if (action === 'mobilePending') {
       return json_(listMobile_(), callback);
+    }
+    if (action === 'pending') {
+      var pending = listPending_();
+      return json_({ ok: true, app: 'claimmate-sheet', version: VERSION,
+                     count: pending.length, pending: pending }, callback);
     }
     if (action === 'saveClaim') {
       // POST가 막히는 환경(사내망·구형 브라우저)을 위한 GET 저장 경로 (JSONP)
@@ -882,6 +970,7 @@ function doPost(e) {
       var r0 = upsertCustomer_(c0, dates0);
       return json_({ ok: true, customer: r0, version: VERSION });
     }
+    if (action === 'updatePending') return json_(updatePending_(body));
     if (action === 'encryptAll') return json_(encryptAll_(body));
     return json_({ ok: false, error: '알 수 없는 요청: ' + action });
   } catch (err) {

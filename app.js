@@ -55,6 +55,13 @@
               넘으면 후보에서 빠져(감지 실패) 남은 표 격자가 문서로 잡히던 문제 수정. 밝은 영역이 사진을
               덮으면 곧바로 사진 전체를 문서로 보고, 변 바깥이 종이 색 + 글자면(위를 12% 넘게 잘라 먹은
               경우 포함) 사진 전체로 되돌린다. 모달 제목 옆에 버전(v1.14.4) 표시 — 옛 파일 캐시 확인용
+   - v1.15.0: 첫 화면(1단계 앞)에 **청구 대기 · 진행 상황** — 시트 '청구대기' 탭을 읽어
+              ① 시작 전(ready) ② 청구 완료(filed) ③ 진행 중(reviewing) ④ 지급 완료(paid) 네 단계로 묶어
+              보여 주고, 위에 상태별 건수를 한 줄로 요약한다. 카드를 누르면 이름·사유·보험사가 채워진 채
+              1단계부터 청구가 시작되고, 청구이력을 시트에 기록하는 순간 그 건이 '청구 완료'로 올라간다.
+              카드에서 다음 단계·되돌리기를 누르면 시트 상태 열에 바로 저장한다(시트 스크립트 v1.11.0 필요 —
+              배포 전에는 이 기기에만 저장하고 나중에 다시 시도). 청구 완료·진행 중이 7일/14일 지나면
+              '확인 필요' 배지로 눈에 띄게 한다.
    ============================================================ */
 (function () {
   'use strict';
@@ -64,9 +71,11 @@
   const LS_CLAIMS = 'cm.claims.v1';
   const LS_CONTRACTORS = 'cm.contractors.v1';   // 피보험자별 직전 계약자 (v1.8)
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
+  const LS_QUEUE_CACHE = 'cm.queue.cache.v1';   // 마지막으로 받은 청구대기 목록 (v1.15.0)
+  const LS_QUEUE_OVR = 'cm.queue.over.v1';      // 시트에 못 보낸 상태 변경 (v1.15.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.14.4';
+  const APP_VERSION = '1.15.0';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -132,7 +141,12 @@
     },
     mobile: {              // 📱 모바일 발송 대기 (v1.14.0)
       items: [], openId: null, loadedAt: 0, loading: false, busy: ''
-    }
+    },
+    queue: {               // 청구 대기 · 진행 상황 (v1.15.0)
+      items: [], loadedAt: 0, loading: false, error: '', version: '',
+      filter: '', showPaid: false
+    },
+    queueClaim: null       // 지금 청구 중인 대기 건 (v1.15.0)
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -695,6 +709,13 @@
     async ping() { return this.jsonp({ action: 'ping' }); },
     async customers() { return this.jsonp({ action: 'customers' }); },
     async history(limit) { return this.jsonp({ action: 'history', limit: limit || 50 }); },
+    /* 청구 대기 · 진행 상황 (v1.15.0 — Apps Script v1.11.0)
+       · pending        : 청구대기 탭 전체(상태 포함) — GET(JSONP)
+       · updatePending  : 한 건의 상태(ready/filed/reviewing/paid) 변경 — POST */
+    async pending() { return this.jsonp({ action: 'pending' }); },
+    async updatePending(id, state, row) {
+      return this.post({ action: 'updatePending', id: id, state: state, row: row || 0 });
+    },
     // 드라이브 보관함 저장 (v1.13.0) — 잠금 PDF(base64)를 Apps Script 로 보내 ‘보험금 청구’ 폴더에 저장
     async savePdf(b) {
       return this.post({
@@ -953,6 +974,7 @@
     toast('저장했습니다. 시트에서 고객을 불러옵니다…');
     try { await fetchSheetCustomers(); renderSheetPanel(); toast('고객 ' + state.sheet.customers.length + '명을 확인했습니다.'); }
     catch (e) { toast('저장됐지만 고객 목록을 못 읽었습니다: ' + (e.message || e), 3200); }
+    loadQueue(true);   // 청구 대기 목록도 새로 받아 둔다 (v1.15.0)
   }
 
   /* ---------------- 기존 시트 평문 일괄 암호화 (v1.12.0 → v1.12.9 기준으로 확대) --------------
@@ -1721,6 +1743,8 @@
         rec.sheetStatusPending = false;
         store.saveClaims();
       }
+      // 청구 대기에서 시작한 건이면 이 시점(청구이력 기록)에 '청구 완료'로 올린다 (v1.15.0)
+      if (state.queueClaim) queueAfterSheetSave();
       const created = res.customer && res.customer.status === 'created';
       if (note) note.textContent = '✅ 시트에 기록했습니다 · ' + ((tpl.shortName || tpl.insurer) ? (tpl.shortName || tpl.insurer) + ' · ' : '') + (created ? '고객정보 새로 추가' : '고객정보 갱신') + ' · 청구이력 1건 추가';
       toast('구글 시트에 기록했습니다.' + ((tpl.shortName || tpl.insurer) ? ' (' + (tpl.shortName || tpl.insurer) + ')' : ''), 2400);
@@ -5783,6 +5807,14 @@
     $('#btnPrev').disabled = state.step === 1;
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
+    if (state.step === 1 || state.step === 2) {
+      // 청구 대기·진행 목록은 첫 화면(1단계)에서만 보인다 (v1.15.0)
+      renderQueue();
+      if (state.step === 1 && sheetConnected()) loadQueue(false);
+    }
+    const qb = $('#claimQueue');
+    if (qb) qb.classList.toggle('hidden', state.step !== 1 || !sheetConnected());
+    renderQueueClaimBar();
     if (state.step === 2) { renderCustomers(); renderContractorUI(); ensureSheetCustomersLoaded(); }
     if (state.step === 1) renderInsurers();
     if (state.step === 5) renderDocCheck();
@@ -5944,6 +5976,422 @@
     a.click();
   }
 
+  /* ---------------- 청구 대기 · 진행 상황 (v1.15.0) --------------
+     시트 「청구대기」 탭을 읽어 첫 화면(1단계 앞)에 보여 준다.
+     상태는 앱과 시트가 같은 영문 값을 쓰고, 화면에만 한글로 보인다:
+       ready(시작 전) → filed(청구 완료) → reviewing(진행 중) → paid(지급 완료)
+     이름·주민번호는 시트에만 있고 이 코드·공개 주소에는 남기지 않는다. */
+  const QUEUE_STATES = ['ready', 'filed', 'reviewing', 'paid'];
+  const QUEUE_LABEL = { ready: '시작 전', filed: '청구 완료', reviewing: '진행 중', paid: '지급 완료' };
+  const QUEUE_NEXT = { ready: 'filed', filed: 'reviewing', reviewing: 'paid', paid: null };
+  const QUEUE_PREV = { ready: null, filed: 'ready', reviewing: 'filed', paid: 'reviewing' };
+  const QUEUE_CLASS = { ready: 's-ready', filed: 's-filed', reviewing: 's-reviewing', paid: 's-paid' };
+  const QUEUE_FLAGS = { ready: 'q-badge', filed: 'q-badge st', reviewing: 'q-badge st', paid: 'q-badge paid' };
+  // 보험사 이름 별칭 — 틱틱 본문에 적힌 이름을 1단계 탭의 보험사로 잇는다
+  const QUEUE_ALIASES = {
+    db: ['db', 'db손보', 'db손해보험', '디비'],
+    kb: ['kb', 'kb손보', 'kb손해보험'],
+    hyundai: ['현대', '현대해상', '현대해상화재'],
+    samsung: ['삼성', '삼성화재'],
+    meritz: ['메리츠', '메리츠화재'],
+    hanwha: ['한화', '한화손보', '한화손해보험'],
+    heungkuk: ['흥국', '흥국화재'],
+    nh: ['nh', 'nh농협', '농협', 'nh농협손보', 'nh농협손해보험'],
+    hana: ['하나', '하나손보', '하나손해보험'],
+    lina: ['라이나', '라이나손보', '라이나손해보험'],
+    yebyeol: ['예별', '예별손보', '예별손해보험']
+  };
+  const QUEUE_READY_LIMIT = 8;   // 시작 전 카드가 너무 많을 때 접어 두는 기준
+
+  function queueNorm(s) { return String(s || '').toLowerCase().replace(/\s+/g, ''); }
+
+  /* '보험사' 글자(쉼표·가운뎃점 구분) → 1단계 보험사 id 목록 */
+  function insurerIdsFrom(text) {
+    const ids = [];
+    String(text || '').split(/[,，·/|]/).forEach((raw) => {
+      const token = queueNorm(raw);
+      if (!token) return;
+      let hit = state.templates.find((t) => t.id === token) || null;
+      if (!hit) {
+        hit = state.templates.find((t) => {
+          const alias = QUEUE_ALIASES[t.id] || [];
+          if (alias.indexOf(token) >= 0) return true;
+          return queueNorm(t.shortName || '').indexOf(token) === 0 || queueNorm(t.insurer || '').indexOf(token) === 0;
+        }) || null;
+      }
+      if (hit && ids.indexOf(hit.id) < 0) ids.push(hit.id);
+    });
+    return ids;
+  }
+
+  function queueCacheRead() {
+    try {
+      const raw = localStorage.getItem(LS_QUEUE_CACHE);
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && Array.isArray(obj.items) ? obj : null;
+    } catch (e) { return null; }
+  }
+  function queueCacheWrite(items) {
+    try {
+      localStorage.setItem(LS_QUEUE_CACHE, JSON.stringify({ at: new Date().toISOString(), items: items.slice(0, 400) }));
+    } catch (e) { /* 용량 초과 무시 */ }
+  }
+  function queueOverRead() {
+    try {
+      const raw = localStorage.getItem(LS_QUEUE_OVR);
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch (e) { return {}; }
+  }
+  function queueOverSet(id, patch) {
+    const map = queueOverRead();
+    if (patch) map[id] = patch; else delete map[id];
+    try { localStorage.setItem(LS_QUEUE_OVR, JSON.stringify(map)); } catch (e) { /* ignore */ }
+  }
+  /* 시트에는 아직 못 쓴 상태 변경이 있으면 화면에 그 값을 보인다 */
+  function applyQueueOverrides(items) {
+    const map = queueOverRead();
+    items.forEach((it) => {
+      const ov = map[it.id];
+      if (!ov) return;
+      if (QUEUE_STATES.indexOf(ov.state) < 0) return;
+      if (ov.state !== it.state) {
+        it.state = ov.state;
+        it._local = true;
+        if (ov.filedAt) it.filedAt = ov.filedAt;
+        if (ov.paidAt) it.paidAt = ov.paidAt;
+      } else {
+        queueOverSet(it.id, null);   // 시트가 따라잡았으면 덮어쓴 값을 지운다
+      }
+    });
+    return items;
+  }
+
+  function normQueueItem(p) {
+    const state0 = QUEUE_STATES.indexOf(String(p.state || '')) >= 0 ? String(p.state) : 'ready';
+    return {
+      id: String(p.id || ('row:' + (p.row || ''))),
+      row: Number(p.row || 0),
+      name: String(p.name || '').trim(),
+      reason: String(p.reason || '').trim(),
+      insurers: String(p.insurers || '').split(/[,，·/|]/).map((s) => s.trim()).filter(Boolean),
+      memo: String(p.memo || '').trim(),
+      due: dayKey(p.due || ''),
+      state: state0,
+      created: dayKey(p.created || ''),
+      source: String(p.source || '').trim(),
+      filedAt: dayKey(p.filedAt || ''),
+      paidAt: dayKey(p.paidAt || '')
+    };
+  }
+
+  async function loadQueue(force) {
+    const box = $('#claimQueue');
+    if (!box) return;
+    if (!sheetConnected()) {
+      state.queue.items = [];
+      state.queue.error = '';
+      state.queue.loadedAt = 0;
+      renderQueue();
+      return;
+    }
+    if (state.queue.loading) return;
+    if (!force && state.queue.loadedAt && (Date.now() - state.queue.loadedAt) < 60000) return;
+    state.queue.loading = true;
+    renderQueue();
+    try {
+      const res = await api.pending();
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
+      const items = applyQueueOverrides((res.pending || []).map(normQueueItem).filter((p) => p.name || p.reason));
+      state.queue.items = items;
+      state.queue.error = '';
+      state.queue.version = String(res.version || '');
+      state.queue.loadedAt = Date.now();
+      queueCacheWrite(items);
+    } catch (e) {
+      state.queue.error = String(e.message || e);
+      if (!state.queue.items.length) {
+        const cached = queueCacheRead();
+        if (cached) {
+          state.queue.items = applyQueueOverrides(cached.items.map(normQueueItem));
+          state.queue.cachedAt = cached.at || '';
+        }
+      }
+    } finally {
+      state.queue.loading = false;
+      renderQueue();
+    }
+  }
+
+  function queueDays(dateStr) {
+    const key = dayKey(dateStr);
+    if (!key) return null;
+    const t = Date.parse(key + 'T00:00:00+09:00');
+    if (isNaN(t)) return null;
+    const now = new Date();
+    const today = Date.parse(new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10) + 'T00:00:00+09:00');
+    return Math.max(0, Math.round((today - t) / 86400000));
+  }
+
+  function queueCounts(items) {
+    const c = { ready: 0, filed: 0, reviewing: 0, paid: 0 };
+    items.forEach((it) => { if (c[it.state] != null) c[it.state] += 1; });
+    return c;
+  }
+
+  function renderQueue() {
+    const box = $('#claimQueue');
+    if (!box) return;
+    const on = sheetConnected();
+    box.classList.toggle('hidden', !on || state.step !== 1);
+    if (!on) return;
+    const items = state.queue.items || [];
+    const counts = queueCounts(items);
+    const sum = $('#queueSummary');
+    if (sum) {
+      sum.innerHTML = state.queue.loading && !items.length
+        ? '<span class="qs">시트에서 불러오는 중…</span>'
+        : ['ready', 'filed', 'reviewing', 'paid']
+            .map((k) => '<span class="qs ' + k + '">' + QUEUE_LABEL[k] + ' <b>' + counts[k] + '</b></span>')
+            .join('');
+    }
+    const filterBox = $('#queueFilter');
+    if (filterBox) {
+      const f = state.queue.filter;
+      filterBox.innerHTML = [['', '전체', items.length]].concat(
+        ['ready', 'filed', 'reviewing', 'paid'].map((k) => [k, QUEUE_LABEL[k], counts[k]])
+      ).map((row) => '<button type="button" data-qf="' + row[0] + '" class="' + (f === row[0] ? 'on' : '') + '">' +
+        row[1] + ' ' + row[2] + '</button>').join('');
+    }
+    const list = $('#queueList');
+    if (!list) return;
+    list.innerHTML = '';
+    const note = $('#queueNote');
+
+    if (!items.length) {
+      list.innerHTML = '<div class="q-empty"><strong>대기 중인 청구가 없습니다</strong>' +
+        '틱틱에서 할 일 제목을 <b>이름 + 사유</b>로 적고 <b>#보험금</b> 태그를 달면 15분 안에 이 목록에 들어옵니다.<br>' +
+        '예: 홍길동 갑상선 결절 통원</div>';
+    } else {
+      const groups = state.queue.filter ? [state.queue.filter] : ['ready', 'filed', 'reviewing', 'paid'];
+      groups.forEach((st) => {
+        const rows = items.filter((it) => it.state === st);
+        if (!rows.length) return;
+        const collapsed = st === 'paid' && !state.queue.showPaid && !state.queue.filter && rows.length > 2;
+        const head = document.createElement('div');
+        head.className = 'q-group-head';
+        head.innerHTML = '<span>' + QUEUE_LABEL[st] + '</span><span class="n">' + rows.length + '</span>' +
+          (collapsed ? '<button type="button" class="btn btn-ghost btn-xs" data-qshow="paid">펼치기</button>' : '');
+        list.appendChild(head);
+        if (collapsed) return;
+        rows.forEach((it) => list.appendChild(queueCard(it)));
+      });
+    }
+
+    if (note) {
+      if (state.queue.error) {
+        if (/알 수 없는 요청|<\/|찾을 수 없|not found/i.test(state.queue.error) && /pending/i.test(state.queue.error)) {
+          note.textContent = '⚠️ 시트 스크립트(Apps Script)에 청구 대기 기능이 없습니다. [배포 관리]에서 새 버전으로 배포하면 목록이 보입니다.';
+        } else if (state.queue.items.length) {
+          note.textContent = '⚠️ 시트에서 새로 불러오지 못해 마지막으로 받은 목록을 보여 줍니다.' +
+            (state.queue.cachedAt ? ' (' + fmtDay(state.queue.cachedAt) + ')' : '');
+        } else {
+          note.textContent = '⚠️ 청구 대기 목록을 불러오지 못했습니다: ' + state.queue.error;
+        }
+      } else {
+        note.textContent = '틱틱 #보험금 → 15분마다 자동 등록 · 목록의 이름·사유는 시트에만 저장됩니다' +
+          (state.queue.loadedAt ? ' · ' + new Date(state.queue.loadedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ' 기준' : '');
+      }
+    }
+    renderQueueClaimBar();
+  }
+
+  function queueCard(it) {
+    const card = document.createElement('div');
+    const days = (it.state === 'filed' || it.state === 'reviewing') ? queueDays(it.filedAt || it.created) : null;
+    const warn = days != null && days >= 7;
+    card.className = 'q-card ' + (QUEUE_CLASS[it.state] || 's-ready') + (days != null && days >= 14 ? ' urgent' : '');
+    card.dataset.qid = it.id;
+    const title = [it.name, it.reason].filter(Boolean).join(' · ') || '(이름 없음)';
+    let when = '';
+    if (it.state === 'ready' && it.due) {
+      when = '예정 ' + fmtDay(it.due).slice(5);
+    } else if (it.state !== 'paid' && it.filedAt) {
+      when = '접수 ' + fmtDay(it.filedAt).slice(5) + (days != null ? ' · D+' + days : '');
+    } else if (it.state === 'paid' && it.paidAt) {
+      when = '지급 ' + fmtDay(it.paidAt).slice(5);
+    }
+    const badges = it.insurers.map((n) => '<span class="q-badge">' + esc(n) + '</span>').join('') +
+      '<span class="' + (QUEUE_FLAGS[it.state] || 'q-badge') + '">' + QUEUE_LABEL[it.state] + '</span>' +
+      (it.state === 'ready' && it.due ? '<span class="q-badge due">예정 ' + fmtDay(it.due).slice(5) + '</span>' : '') +
+      (warn ? '<span class="q-badge ' + (days >= 14 ? 'hot' : 'warn') + '">' + (days >= 14 ? 'D+' + days + ' · 확인 필요' : '확인 필요') + '</span>' : '') +
+      (it._local ? '<span class="q-badge warn">이 기기에만</span>' : '');
+
+    const actions = [];
+    if (it.state === 'ready') {
+      actions.push('<button type="button" class="btn btn-primary btn-sm" data-qact="start">청구 시작</button>');
+      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="next">청구 완료로</button>');
+    }
+    if (it.state === 'filed' || it.state === 'reviewing') {
+      actions.push('<button type="button" class="btn btn-primary btn-sm" data-qact="next">' + QUEUE_LABEL[QUEUE_NEXT[it.state]] + '으로</button>');
+    }
+    if (it.state === 'paid') {
+      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="prev">진행 중으로 되돌리기</button>');
+    } else if (it.state !== 'ready') {
+      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="prev">' + QUEUE_LABEL[QUEUE_PREV[it.state]] + '로 되돌리기</button>');
+    }
+    if (it.state !== 'ready' && it.state !== 'paid') {
+      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="hist">📋 청구이력</button>');
+    }
+
+    card.innerHTML =
+      '<div class="q-title"><strong>' + esc(title) + '</strong>' + (when ? '<span class="q-when">' + esc(when) + '</span>' : '') + '</div>' +
+      '<div class="q-badges">' + badges + '</div>' +
+      (it.memo ? '<p class="q-memo">' + esc(it.memo.length > 120 ? it.memo.slice(0, 119) + '…' : it.memo) + '</p>' : '') +
+      '<div class="q-actions">' + actions.join('') + '</div>';
+
+    card.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-qact]');
+      if (!btn) return;
+      const act = btn.dataset.qact;
+      if (act === 'start') { startClaimFromQueue(it); return; }
+      if (act === 'next') { setQueueState(it, QUEUE_NEXT[it.state]); return; }
+      if (act === 'prev') { setQueueState(it, QUEUE_PREV[it.state]); return; }
+      if (act === 'hist') { openHistory(it.name ? queueLocalCustomerId(it.name) : null); return; }
+    });
+    return card;
+  }
+
+  function queueLocalCustomerId(name) {
+    const key = nameKey(name);
+    const hit = state.customers.find((c) => nameKey(c.name) === key);
+    return hit ? hit.id : null;
+  }
+
+  async function setQueueState(it, next) {
+    if (!it || QUEUE_STATES.indexOf(next) < 0 || it.state === next) return;
+    const today = todayISO();
+    it.state = next;
+    if (next === 'filed' && !it.filedAt) it.filedAt = today;
+    if (next === 'paid') it.paidAt = today;
+    if (next === 'ready' || next === 'reviewing') it.paidAt = '';
+    it._local = true;
+    queueOverSet(it.id, { state: next, filedAt: it.filedAt || '', paidAt: it.paidAt || '', at: new Date().toISOString() });
+    queueCacheWrite(state.queue.items);
+    renderQueue();
+    try {
+      const res = await api.updatePending(it.id, next, it.row);
+      if (!res || !res.ok) throw new Error((res && res.error) || '상태 저장 실패');
+      it._local = false;
+      queueOverSet(it.id, null);
+      if (res.filedAt) it.filedAt = dayKey(res.filedAt);
+      queueCacheWrite(state.queue.items);
+      toast('“' + QUEUE_LABEL[next] + '”으로 바꿨습니다.');
+    } catch (e) {
+      toast('시트에는 아직 못 적었습니다 — 이 기기에만 저장했어요. (' + (e.message || e) + ')', 4200);
+    }
+    renderQueue();
+  }
+
+  /* 청구 대기 카드 → 1단계(보험사 체크)로 이동하고 이름·사유를 미리 채운다 */
+  function startClaimFromQueue(it) {
+    if (!it) return;
+    state.queueClaim = { id: it.id, name: it.name, reason: it.reason, insurers: it.insurers.slice(), filedMarked: false };
+    const ids = insurerIdsFrom(it.insurers.join(','));
+    state.selectedIds = ids;
+    state.template = selectedTemplates()[0] || null;
+    clearResults();
+    initConsentForTemplate();
+    renderInsurers();
+    renderChips();
+    renderNotify();
+    renderCustomerLine();
+    updateNextState();
+    applyQueueReason(it.reason);
+    go(1);
+    renderQueueClaimBar();
+    if (ids.length) toast('보험사 ' + ids.length + '곳을 미리 골라 두었습니다. 고객을 확인하고 진행하세요.', 2600);
+    else if (it.insurers.length) toast('보험사 이름을 양식과 잇지 못했습니다 — 1단계에서 직접 골라 주세요.', 3600);
+    queuePickCustomer(it.name);
+  }
+
+  function applyQueueReason(reason) {
+    const r = String(reason || '').trim();
+    if (!r) return;
+    const detail = $('#fDetail');
+    if (detail && !detail.value.trim()) detail.value = r;
+    const m = r.match(/(통원|입원|수술|진단)\s*$/);
+    if (m && $('#fTreatType')) $('#fTreatType').value = m[1];
+  }
+
+  function renderQueueClaimBar() {
+    const bar = $('#queueClaimBar');
+    if (!bar) return;
+    const q = state.queueClaim;
+    bar.classList.toggle('hidden', !q);
+    if (!q) return;
+    const txt = $('#queueClaimText');
+    if (txt) txt.textContent = (q.done ? '✅ 청구 완료로 옮겼습니다: ' : '🗂 청구 중: ') +
+      [q.name, q.reason].filter(Boolean).join(' · ') +
+      (q.insurers.length ? ' (' + q.insurers.join('·') + ')' : '');
+  }
+
+  function clearQueueClaim() {
+    state.queueClaim = null;
+    renderQueueClaimBar();
+    if (state.step === 1) renderQueue();
+  }
+
+  async function queuePickCustomer(name) {
+    const key = nameKey(name);
+    if (!key) return;
+    const locals = state.customers.filter((c) => nameKey(c.name) === key);
+    if (locals.length === 1) { pickCustomer(locals[0]); return; }
+    if (locals.length > 1) { queuePrefillSearch(name); return; }
+    if (sheetConnected()) {
+      try { if (!state.sheet.loadedAt) await fetchSheetCustomers(); } catch (e) { /* 연결 오류는 조용히 */ }
+      const hits = (state.sheet.customers || []).filter((sc) => nameKey(sc.name) === key);
+      if (hits.length === 1) { queueAdoptSheetCustomer(hits[0]); return; }
+      if (hits.length > 1) { queuePrefillSearch(name); return; }
+    }
+    queuePrefillSearch(name);
+    toast(name + ' 고객이 아직 등록되어 있지 않습니다. 2단계에서 ＋ 새 고객으로 등록해 주세요.', 4200);
+  }
+
+  function queuePrefillSearch(name) {
+    const el = $('#custSearch');
+    if (el) { el.value = name; renderCustomers(); }
+  }
+
+  function queueAdoptSheetCustomer(sc) {
+    ensureUnlocked(() => {
+      hydrateSheetCustomer(sc);
+      const local = upsertLocalFromSheet(sc);
+      state.selectedId = local.id;
+      store.saveCustomers();
+      prefillFromCustomer(local, true);
+      renderCustomers();
+      renderCustomerLine();
+      updateNextState();
+      toast(local.name + ' 고객을 시트에서 불러와 골랐습니다.', 2600);
+    });
+  }
+
+  /* 청구이력에 기록된 순간(청구서를 만들어 시트에 저장한 때) 그 대기 건을 '청구 완료'로 올린다 */
+  async function queueAfterSheetSave() {
+    const q = state.queueClaim;
+    if (!q || q.filedMarked) return;
+    q.filedMarked = true;
+    const item = (state.queue.items || []).find((it) => it.id === q.id);
+    if (!item) return;
+    if (item.state === 'ready') {
+      await setQueueState(item, 'filed');
+      q.done = true;
+      renderQueueClaimBar();
+      toast('청구 대기 → 청구 완료로 옮겼습니다. 팩스 발송 뒤 카드에서 진행 중으로 바꾸세요.', 4200);
+    }
+  }
+
   /* ---------------- 초기화 ---------------- */
   async function init() {
     store.loadSettings();
@@ -5972,6 +6420,7 @@
     pad.init();
     pad2.init();
     go(1);
+    if (sheetConnected()) loadQueue(true);   // 청구 대기 목록 첫 호출 (v1.15.0)
 
     // 이벤트
     $('#btnNext').addEventListener('click', next);
@@ -5995,6 +6444,25 @@
 
     $('#custSearch').addEventListener('input', renderCustomers);
     $('#btnHistory').addEventListener('click', () => openHistory(null));
+
+    // 청구 대기 · 진행 상황 (v1.15.0)
+    if ($('#queueRefresh')) $('#queueRefresh').addEventListener('click', () => {
+      state.queue.loadedAt = 0;
+      loadQueue(true);
+    });
+    if ($('#queueFilter')) $('#queueFilter').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-qf]');
+      if (!btn) return;
+      state.queue.filter = btn.dataset.qf || '';
+      renderQueue();
+    });
+    if ($('#queueList')) $('#queueList').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-qshow]');
+      if (!btn) return;
+      state.queue.showPaid = true;
+      renderQueue();
+    });
+    if ($('#queueClaimClear')) $('#queueClaimClear').addEventListener('click', clearQueueClaim);
     $('#histClose').addEventListener('click', closeHistory);
     $('#histSearch').addEventListener('input', (e) => {
       state.hist.q = e.target.value || '';

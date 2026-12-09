@@ -957,3 +957,69 @@ body.crop-open { overflow: hidden; }
   .brand-text span { display: none; }
   .icon-btn { width: 34px; height: 34px; }
 }
+
+/* ===== 청구 대기 · 진행 상황 (v1.15.0) ===== */
+.queue { padding: 16px 16px 6px; }
+.queue-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.queue-summary {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 10px;
+  padding: 10px 12px; border-radius: 12px; background: #eef3f8; border: 1px solid #e0e8f1;
+  font-size: 12.5px; font-weight: 700; color: var(--navy);
+}
+.queue-summary .qs { white-space: nowrap; }
+.queue-summary .qs b { font-size: 13.5px; }
+.queue-summary .qs.ready b { color: #8a5a00; }
+.queue-summary .qs.filed b { color: #1d5fbf; }
+.queue-summary .qs.reviewing b { color: #7a4bd0; }
+.queue-summary .qs.paid b { color: var(--accent); }
+.queue-filter { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 4px; }
+.queue-filter button {
+  flex: 0 0 auto; padding: 6px 11px; border-radius: 999px; border: 1.5px solid var(--line);
+  background: #fff; color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.queue-filter button.on { border-color: var(--navy); background: var(--navy); color: #fff; }
+.queue-list { display: flex; flex-direction: column; gap: 8px; }
+.q-group-head {
+  display: flex; align-items: center; gap: 8px; margin: 12px 2px 2px;
+  font-size: 12px; font-weight: 800; color: var(--muted); letter-spacing: .2px;
+}
+.q-group-head span.n {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 999px; background: #e9eef5; color: var(--navy); font-size: 11.5px;
+}
+.q-card {
+  border: 1.5px solid var(--line); border-radius: 14px; background: #fff; padding: 12px 13px 10px;
+  box-shadow: 0 1px 4px rgba(15,37,64,.04);
+}
+.q-card.s-ready { border-left: 4px solid #e6a817; }
+.q-card.s-filed { border-left: 4px solid #2b6ed0; }
+.q-card.s-reviewing { border-left: 4px solid #7a4bd0; }
+.q-card.s-paid { border-left: 4px solid var(--accent); }
+.q-card.urgent { box-shadow: 0 0 0 2px #f6d7a8, 0 1px 4px rgba(15,37,64,.05); }
+.q-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.q-title strong { font-size: 14.5px; color: var(--navy); letter-spacing: -.2px; }
+.q-title .q-when { margin-left: auto; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.q-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
+.q-badge {
+  padding: 2px 7px; border-radius: 7px; background: #eef3f9; color: #2b4f8a;
+  font-size: 11px; font-weight: 800;
+}
+.q-badge.st { background: #f1f0fb; color: #5c46b5; }
+.q-badge.due { background: #fdf3e2; color: #8a5a00; }
+.q-badge.warn { background: #fdece2; color: #b1541c; }
+.q-badge.hot { background: #fbe3e3; color: #a52525; }
+.q-badge.paid { background: var(--accent-soft); color: var(--accent); }
+.q-memo { margin: 7px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; white-space: pre-line; }
+.q-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.q-actions .btn { padding: 7px 11px; font-size: 12px; }
+.q-empty {
+  padding: 16px 14px; border: 1px dashed #d3dde8; border-radius: 12px; background: #fbfdff;
+  text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.5;
+}
+.q-empty strong { display: block; margin-bottom: 5px; color: var(--navy); font-size: 13.5px; }
+.queue-claim-bar {
+  position: sticky; top: 56px; z-index: 20; display: flex; align-items: center; gap: 8px;
+  margin: 10px 16px 0; padding: 9px 12px; border-radius: 12px;
+  background: #fff7e6; border: 1.5px solid #f0d49a; color: #6d4a00; font-size: 12.5px; font-weight: 700;
+}
+.queue-claim-bar span { flex: 1 1 auto; }
