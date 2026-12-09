@@ -55,6 +55,8 @@
               넘으면 후보에서 빠져(감지 실패) 남은 표 격자가 문서로 잡히던 문제 수정. 밝은 영역이 사진을
               덮으면 곧바로 사진 전체를 문서로 보고, 변 바깥이 종이 색 + 글자면(위를 12% 넘게 잘라 먹은
               경우 포함) 사진 전체로 되돌린다. 모달 제목 옆에 버전(v1.14.4) 표시 — 옛 파일 캐시 확인용
+   - v1.15.1: 청구 대기 카드 문구 다듬기 — 상태 이동 버튼을 '시작 전으로·청구 완료로·진행 중으로·지급 완료로'
+              (받침에 맞는 조사)로, 사유 끝의 통원·입원·수술·진단을 3단계 치료형태 칩에도 반영, 중복 배지 제거
    - v1.15.0: 첫 화면(1단계 앞)에 **청구 대기 · 진행 상황** — 시트 '청구대기' 탭을 읽어
               ① 시작 전(ready) ② 청구 완료(filed) ③ 진행 중(reviewing) ④ 지급 완료(paid) 네 단계로 묶어
               보여 주고, 위에 상태별 건수를 한 줄로 요약한다. 카드를 누르면 이름·사유·보험사가 채워진 채
@@ -75,7 +77,7 @@
   const LS_QUEUE_OVR = 'cm.queue.over.v1';      // 시트에 못 보낸 상태 변경 (v1.15.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.15.0';
+  const APP_VERSION = '1.15.1';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -6005,6 +6007,15 @@
 
   function queueNorm(s) { return String(s || '').toLowerCase().replace(/\s+/g, ''); }
 
+  /* 받침에 맞는 조사 — 시작 전'으로' / 청구 완료'로' */
+  function queueRo(label) {
+    const t = String(label || '').trim();
+    if (!t) return '로';
+    const code = t.charCodeAt(t.length - 1);
+    if (code < 0xac00 || code > 0xd7a3) return '로';
+    return ((code - 0xac00) % 28) ? '으로' : '로';
+  }
+
   /* '보험사' 글자(쉼표·가운뎃점 구분) → 1단계 보험사 id 목록 */
   function insurerIdsFrom(text) {
     const ids = [];
@@ -6223,7 +6234,7 @@
     }
     const badges = it.insurers.map((n) => '<span class="q-badge">' + esc(n) + '</span>').join('') +
       '<span class="' + (QUEUE_FLAGS[it.state] || 'q-badge') + '">' + QUEUE_LABEL[it.state] + '</span>' +
-      (it.state === 'ready' && it.due ? '<span class="q-badge due">예정 ' + fmtDay(it.due).slice(5) + '</span>' : '') +
+      (it.state === 'ready' && it.due ? '' : '') +
       (warn ? '<span class="q-badge ' + (days >= 14 ? 'hot' : 'warn') + '">' + (days >= 14 ? 'D+' + days + ' · 확인 필요' : '확인 필요') + '</span>' : '') +
       (it._local ? '<span class="q-badge warn">이 기기에만</span>' : '');
 
@@ -6233,12 +6244,12 @@
       actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="next">청구 완료로</button>');
     }
     if (it.state === 'filed' || it.state === 'reviewing') {
-      actions.push('<button type="button" class="btn btn-primary btn-sm" data-qact="next">' + QUEUE_LABEL[QUEUE_NEXT[it.state]] + '으로</button>');
+      actions.push('<button type="button" class="btn btn-primary btn-sm" data-qact="next">' + QUEUE_LABEL[QUEUE_NEXT[it.state]] + queueRo(QUEUE_LABEL[QUEUE_NEXT[it.state]]) + '</button>');
     }
     if (it.state === 'paid') {
       actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="prev">진행 중으로 되돌리기</button>');
     } else if (it.state !== 'ready') {
-      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="prev">' + QUEUE_LABEL[QUEUE_PREV[it.state]] + '로 되돌리기</button>');
+      actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="prev">' + QUEUE_LABEL[QUEUE_PREV[it.state]] + queueRo(QUEUE_LABEL[QUEUE_PREV[it.state]]) + ' 되돌리기</button>');
     }
     if (it.state !== 'ready' && it.state !== 'paid') {
       actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="hist">📋 청구이력</button>');
@@ -6320,8 +6331,15 @@
     if (!r) return;
     const detail = $('#fDetail');
     if (detail && !detail.value.trim()) detail.value = r;
+    // 사유 끝의 치료 형태(통원·입원·수술·진단)를 3단계 칩에도 반영한다
     const m = r.match(/(통원|입원|수술|진단)\s*$/);
-    if (m && $('#fTreatType')) $('#fTreatType').value = m[1];
+    if (m) {
+      if ($('#fTreatType')) $('#fTreatType').value = m[1];
+      if (!state.claims.treatType) {
+        state.claims.treatType = m[1];
+        renderChips();
+      }
+    }
   }
 
   function renderQueueClaimBar() {
