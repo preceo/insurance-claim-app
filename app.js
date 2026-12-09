@@ -6428,13 +6428,14 @@
     const memo = ($('#qMemo').value || '').trim();
     const due = dayKey($('#qDue').value || '');
     const insurers = queueFormInsurers();
-    if (!name) {
+    const editing = state.queue.editing;
+    // 새로 넣을 때는 고객명이 있어야 하고, 틱틱에서 온 건처럼 이름이 빈 카드를 고칠 때는 사유가 있으면 된다
+    if (!name && !(editing && reason)) {
       if (err) err.textContent = '고객명을 적어 주세요.';
       $('#qName').focus();
       return;
     }
     if (err) err.textContent = '';
-    const editing = state.queue.editing;
 
     /* --- 수정 --- */
     if (editing) {
