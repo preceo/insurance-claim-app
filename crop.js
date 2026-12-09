@@ -14,6 +14,11 @@
    - v1.14.3: 흰 바탕 위 흰 종이(스캔·캡처)에서 표 안쪽 테두리를 종이 경계로 오인해
               제목·등록번호·서명을 잘라 먹던 문제 — 감지 사각형 밖에 글자가 남아 있으면
               사진 전체를 문서로 잡는다
+   - v1.14.4: 종이가 사진을 꽉 채운 사진(가장 흔한 휴대폰 촬영)에서 밝은 영역이 화면의
+              95%를 넘으면 후보에서 버려져 감지 실패 → 안쪽 표를 잡던 문제를 고침.
+              밝은 영역이 사진을 덮으면 곧바로 사진 전체를 문서로 본다.
+              또 사각형 네 변 바깥이 종이 색이고 그 위에 글자가 있으면(위를 12% 넘게
+              잘라 먹은 경우 포함) 사진 전체로 되돌린다.
    - Pointer Events + touch-action:none → 마우스·터치 동시 지원
    ============================================================ */
 (function () {
@@ -28,6 +33,7 @@
   const MODE_LABEL = { original: '원본 컬러', sharp: '선명한 문서', bw: '흑백 스캔' };
 
   const AUTO_KEY = 'claim.cropAuto';   // '자동 여백 맞춤' 기본값(ON) 저장
+  const VERSION = '1.14.4';            // 모달에 표시 — 브라우저에 옛 파일이 남았는지 눈으로 확인
   const S = {
     active: false,
     queue: [], qi: 0, att: null,
@@ -452,7 +458,7 @@
     const paper = percentile(g, 0.9);
     if (paper < 60) return 0;
     const inkThr = Math.max(55, paper * 0.72);    // 그림자·얇은 획까지 '글자'로 본다(완화)
-    const bgThr = paper * 0.78;
+    const bgThr = paper * 0.86;                   // 셀 배경(75백분위)이 이보다 밝으면 '종이 위'
     const cell = Math.max(4, Math.round(Math.min(W, H) / 30));
     const band = (cell / Math.min(W, H)) * 1.1;   // 사각형 변에 걸친 테두리 선은 빼고 본다
     let hits = 0;
@@ -461,20 +467,109 @@
         const cx = (gx + cell / 2) / W, cy = (gy + cell / 2) / H;
         if (pointInQuad(cx, cy, q)) continue;
         if (quadEdgeDist(cx, cy, q) < band) continue;
-        let ink = 0, bright = 0, n = 0;
+        let ink = 0, n = 0;
+        const vals = [];
         for (let y = gy; y < gy + cell; y++) {
           const row = y * W;
           for (let x = gx; x < gx + cell; x++) {
             const v = g[row + x];
+            vals.push(v);
             n++;
             if (v < inkThr) ink++;
-            if (v >= bgThr) bright++;
           }
         }
-        if (n && ink >= Math.max(2, n * 0.03) && bright >= n * 0.45) hits++;
+        if (!n) continue;
+        // 셀 평균이 아니라 75백분위(배경)를 본다 — 그림자가 진 종이 위 글자도 놓치지 않게
+        vals.sort((a, b) => a - b);
+        const bg = vals[Math.min(n - 1, Math.floor(n * 0.75))];
+        if (ink >= Math.max(2, n * 0.03) && bg >= bgThr) hits++;
       }
     }
     return hits;
+  }
+
+  /* 감지 사각형의 네 변 '바깥'이 종이이고 그 위에 글자·도장이 있는지 (v1.14.4)
+     종이가 사진보다 커서 사진 밖으로 이어지는 사진 — 특히 위쪽 제목('수술확인서')·
+     등록번호·직인을 잘라 먹었을 때 — 변마다 바깥 5% 띠를 훑어 종이 색 비율과
+     잉크 비율을 잰다. 종이 위에 글자가 있으면 사각형이 종이 안쪽 선을 잡은 것이다. */
+  function paperBeyondQuad(q, g, W, H) {
+    const paper = percentile(g, 0.9);
+    if (paper < 60) return false;
+    const inkThr = Math.max(55, paper * 0.70);
+    const paperThr = paper * 0.86;
+    const band = Math.max(2, Math.round(Math.min(W, H) * 0.05));   // 변에서 5% 바깥까지
+    const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4;
+    const cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
+    const topCut = Math.min(q[0].y, q[1].y);
+    for (let i = 0; i < 4; i++) {
+      const a = q[i], b = q[(i + 1) % 4];
+      const dx = (b.x - a.x) * W, dy = (b.y - a.y) * H;
+      const len = Math.hypot(dx, dy) || 1;
+      let nx = -dy / len, ny = dx / len;
+      if ((cx - a.x) * nx + (cy - a.y) * ny > 0) { nx = -nx; ny = -ny; }   // 바깥 방향(중심 반대)
+      let paperN = 0, inkN = 0, n = 0;
+      for (let t = 0.1; t <= 0.9; t += 0.05) {
+        const bx = (a.x + (b.x - a.x) * t) * W, by = (a.y + (b.y - a.y) * t) * H;
+        for (let s = 1; s <= band; s++) {
+          const x = Math.round(bx + nx * s), y = Math.round(by + ny * s);
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          const v = g[y * W + x];
+          n++;
+          if (v >= paperThr) paperN++;
+          if (v < inkThr) inkN++;
+        }
+      }
+      if (!n) continue;
+      const paperFrac = paperN / n, inkFrac = inkN / n;
+      // 변 바깥이 종이이고 그 위에 글자·도장이 있으면 → 종이를 잘라 먹은 것
+      if (paperFrac >= 0.55 && inkFrac >= 0.02) return true;
+      // 위쪽 변: 위를 12% 넘게 잘랐는데 바깥이 종이 색이면 종이가 이어지는 사진
+      if (i === 0 && topCut >= 0.12 && paperFrac >= 0.5) return true;
+    }
+    return false;
+  }
+
+  /* 사진 전체 프레임 — 다만 가장자리에 붙은 얇은 검은 선(종이 경계 그림자)은 지운다 (v1.14.4)
+     팩스는 그런 선을 진한 검정으로 굻어 문서 위에 줄을 그은 것처럼 보인다.
+     변마다 바로 안쪽이 어두운 화소 비율을 재, 그 선이 끝나는 곳 + 1px 까지만 들어간다(최대 2%). */
+  function framePts(g, W, H) {
+    const base = 0.002;
+    const paper = percentile(g, 0.9);
+    if (paper < 60) return insetPts(base);
+    const cap = Math.max(2, Math.round(Math.min(W, H) * 0.008));   // 변마다 최대 0.8%까지만
+    const y0 = Math.round(H * 0.08), y1 = Math.round(H * 0.92);
+    const x0 = Math.round(W * 0.08), x1 = Math.round(W * 0.92);
+    const med = (arr) => { if (!arr.length) return 0; const s = arr.slice().sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+    const colMed = (x) => { const a = []; for (let y = y0; y <= y1; y += 2) a.push(g[y * W + x]); return med(a); };
+    const rowMed = (y) => { const a = []; for (let x = x0; x <= x1; x += 2) a.push(g[y * W + x]); return med(a); };
+    const band = (get, plateau) => {
+      let d = 0;
+      while (d < cap && get(d) < plateau - 15) d++;
+      return d;
+    };
+    const plateau = (arr) => med(arr.slice(0, arr.length));
+    const cols = []; for (let x = 0; x < Math.min(W, cap + 16); x++) cols.push(colMed(x));
+    const rowsT = []; for (let y = 0; y < Math.min(H, cap + 16); y++) rowsT.push(rowMed(y));
+    const rowsB = []; for (let y = 0; y < Math.min(H, cap + 16); y++) rowsB.push(rowMed(H - 1 - y));
+    const colsR = []; for (let x = 0; x < Math.min(W, cap + 16); x++) colsR.push(colMed(W - 1 - x));
+    const inner = (arr) => med(arr.slice(Math.min(arr.length - 1, cap + 2)));   // 안쪽 기준 밝기
+    const pad = 1;
+    const edge = (d) => (d > 0 ? d + pad : 0);
+    const l = edge(band((s) => cols[s], inner(cols)));
+    const r = edge(band((s) => colsR[s], inner(colsR)));
+    const t = edge(band((s) => rowsT[s], inner(rowsT)));
+    const b = edge(band((s) => rowsB[s], inner(rowsB)));
+    const px = Math.max(0, Math.round(base * W));
+    const py = Math.max(0, Math.round(base * H));
+    // 선을 지우느라 들어간 변은 기본 여백을 다시 더하지 않는다(사진을 최대한 살린다)
+    const L = l > 0 ? l : px, R = r > 0 ? r : px;
+    const T = t > 0 ? t : py, B = b > 0 ? b : py;
+    return [
+      { x: L / W, y: T / H },
+      { x: (W - 1 - R) / W, y: T / H },
+      { x: (W - 1 - R) / W, y: (H - 1 - B) / H },
+      { x: L / W, y: (H - 1 - B) / H }
+    ];
   }
 
   // 축소 이미지(긴 변 240~320px)에서 문서 네 꼭짓점을 찾는다
@@ -487,6 +582,16 @@
     const mag = sobelMag(g, W, H);
     const total = W * H;
     let best = null;
+    let fillsFrame = false;      // 밝은(종이) 영역이 사진을 거의 다 덮음
+
+    // 사진 전체를 문서로 돌려주는 결과 — 가장자리에 걸친 얇은 검은 선·그림자만 살짝 당긴다
+    const frameResult = (extra) => {
+      const full = framePts(g, W, H);
+      return Object.assign({
+        ok: true, pts: full, area: quadArea(full), frame: true,
+        ms: Math.round(nowMs() - t0)
+      }, extra || {});
+    };
 
     [true, false].forEach((bright) => {
       const bin = new Uint8Array(total);
@@ -507,24 +612,35 @@
       const q = orderQuad(raw.map((p) => ({ x: p[0] / W, y: p[1] / H })));
       if (!q) return;
       const area = quadArea(q);
-      if (!isConvex(q) || area < AUTO_MIN_AREA || area > AUTO_MAX_AREA) return;
+      if (!isConvex(q) || area < AUTO_MIN_AREA) return;
+      if (area > AUTO_MAX_AREA) {
+        // 화면을 95% 넘게 덮는 '밝은' 영역 = 종이가 사진을 꽉 채운 사진(휴대폰 촬영 대부분).
+        // 이걸 버리면 남은 어두운 후보(표 선·그림자)가 안쪽 표를 문서로 잡는다(v1.14.3 이전 증상).
+        if (bright) fillsFrame = true;
+        return;
+      }
       // 사각형이 영역을 덮어야 한다(너무 작으면 영역 안의 일부만 잡은 것)
       if (area * total < filled.count * 0.82) return;
+      // 반대로 사각형이 영역보다 훨씬 크면 영역과 무관한 후보(그림자·표 선의 볼록껍질)
+      if (area * total > filled.count * 1.6) return;
       const sc = quadScore(q, g, mag, W, H);
       if (sc < 0) return;
       if (!best || sc > best.score) best = { pts: q, score: sc, area: area };
     });
 
-    if (!best) return { ok: false, pts: insetPts(0.02), ms: Math.round(nowMs() - t0) };
+    if (!best) {
+      if (fillsFrame) return frameResult({ content: 0, reason: 'fill' });
+      return { ok: false, pts: insetPts(0.02), ms: Math.round(nowMs() - t0) };
+    }
     const snapped = snapQuad(best.pts, mag, W, H);
     let pts = snapped || best.pts;
     const inner = shrinkToPaper(pts, g, W, H);   // 어두운 책상·그림자가 걸치지 않게 안쪽으로
     if (inner) pts = inner;
     // 사각형 밖에 글자가 남아 있으면 안쪽 선을 종이 경계로 오인한 것 — 사진 전체를 문서로
     const outside = contentOutsideQuad(pts, g, W, H);
-    if (outside >= 2) {
-      const full = insetPts(0.006);
-      return { ok: true, pts: full, area: quadArea(full), snapped: !!snapped, content: outside, frame: true, ms: Math.round(nowMs() - t0) };
+    const beyond = paperBeyondQuad(pts, g, W, H);
+    if (fillsFrame || quadArea(pts) >= 0.9 || outside >= 2 || beyond) {
+      return frameResult({ snapped: !!snapped, content: outside, reason: fillsFrame ? 'fill' : (beyond ? 'beyond' : (outside >= 2 ? 'outside' : 'area')) });
     }
     return { ok: true, pts: pts, area: quadArea(pts), snapped: !!snapped, content: outside, ms: Math.round(nowMs() - t0) };
   }
@@ -552,6 +668,8 @@
     el.autoState = $('#cropAutoState');
     el.modes = $('#cropModes');
     el.ctx = el.canvas.getContext('2d');
+    el.ver = $('#cropVer');
+    if (el.ver) el.ver.textContent = 'v' + VERSION;
 
     S.auto = loadAutoPref();
     if (el.chkAuto) el.chkAuto.checked = S.auto;
