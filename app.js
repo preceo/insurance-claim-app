@@ -59,6 +59,12 @@
               (받침에 맞는 조사)로, 사유 끝의 통원·입원·수술·진단을 3단계 치료형태 칩에도 반영, 중복 배지 제거
    - v1.15.2: 청구 중 표시줄을 목록 위로 올려 1단계에서도 바로 보이게
    - v1.15.3: 시트 스크립트를 아직 새 버전으로 배포하지 않았을 때 안내를 첫 화면에 또렷하게
+   - v1.16.0: 청구 대기 · 진행 상황에서 **직접 등록 · 수정 · 삭제 · 메모** —
+              헤더의 ＋등록으로 고객명·사유(통원/입원/수술/진단 칩)·보험사(여러 곳)·예정일·메모를 넣어
+              시트 '청구대기' 탭에 바로 쌓고, 카드의 ✏수정으로 보험사 추가·사유·예정일·메모를 고치고
+              (청구 시작 뒤에도 가능), 🗑삭제로 해당 행을 지운다(확인창 한 번).
+              시트에 못 보낼 때는 이 기기에 저장하고 '이 기기에만' 배지로 보이며, 연결되면 다시 올린다.
+              (시트 스크립트 v1.12.0 — addPending·editPending·deletePending)
    - v1.15.0: 첫 화면(1단계 앞)에 **청구 대기 · 진행 상황** — 시트 '청구대기' 탭을 읽어
               ① 시작 전(ready) ② 청구 완료(filed) ③ 진행 중(reviewing) ④ 지급 완료(paid) 네 단계로 묶어
               보여 주고, 위에 상태별 건수를 한 줄로 요약한다. 카드를 누르면 이름·사유·보험사가 채워진 채
@@ -77,9 +83,12 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const LS_QUEUE_CACHE = 'cm.queue.cache.v1';   // 마지막으로 받은 청구대기 목록 (v1.15.0)
   const LS_QUEUE_OVR = 'cm.queue.over.v1';      // 시트에 못 보낸 상태 변경 (v1.15.0)
+  const LS_QUEUE_LOCAL = 'cm.queue.local.v1';   // 시트에 못 넣은 직접 등록 건 (v1.16.0)
+  const LS_QUEUE_EDIT = 'cm.queue.edit.v1';     // 시트에 못 보낸 내용 수정 (v1.16.0)
+  const LS_QUEUE_DEL = 'cm.queue.del.v1';       // 시트에서 못 지운 삭제 표시 (v1.16.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.15.3';
+  const APP_VERSION = '1.16.0';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -148,7 +157,10 @@
     },
     queue: {               // 청구 대기 · 진행 상황 (v1.15.0)
       items: [], loadedAt: 0, loading: false, error: '', version: '',
-      filter: '', showPaid: false
+      filter: '', showPaid: false,
+      editing: null,         // 지금 고치는 카드 건 (null 이면 새 등록) — v1.16.0
+      qSel: [],              // 모달에서 고른 보험사 id (v1.16.0)
+      flushTried: 0          // 이번 실행에서 시트로 못 보낸 건을 다시 올려 본 횟수 (v1.16.0)
     },
     queueClaim: null       // 지금 청구 중인 대기 건 (v1.15.0)
   };
@@ -719,6 +731,21 @@
     async pending() { return this.jsonp({ action: 'pending' }); },
     async updatePending(id, state, row) {
       return this.post({ action: 'updatePending', id: id, state: state, row: row || 0 });
+    },
+    /* 청구 대기 직접 등록·수정·삭제 (v1.16.0 — Apps Script v1.12.0)
+       · addPending    : item 한 건을 시트에 추가
+       · editPending   : id(없으면 row + name) 로 찾아 내용 갈아 끼우기
+       · deletePending : 그 행 삭제 (row 만 알 때는 name 이 같아야 지운다) */
+    async addPending(item) { return this.post({ action: 'addPending', item: item }); },
+    async editPending(b) {
+      return this.post({
+        action: 'editPending', id: b.id || '', row: b.row || 0, name: b.name || '',
+        reason: b.reason || '', insurers: (b.insurers || []).join(', '),
+        memo: b.memo || '', due: b.due || ''
+      });
+    },
+    async deletePending(id, row, name) {
+      return this.post({ action: 'deletePending', id: id || '', row: row || 0, name: name || '' });
     },
     // 드라이브 보관함 저장 (v1.13.0) — 잠금 PDF(base64)를 Apps Script 로 보내 ‘보험금 청구’ 폴더에 저장
     async savePdf(b) {
@@ -6061,6 +6088,81 @@
     if (patch) map[id] = patch; else delete map[id];
     try { localStorage.setItem(LS_QUEUE_OVR, JSON.stringify(map)); } catch (e) { /* ignore */ }
   }
+
+  /* ---- 앱에서 직접 등록·수정·삭제 (v1.16.0) ----
+     시트에 바로 못 보낸 변경은 기기에 남겨 두고 화면에 '이 기기에만' 으로 보인다.
+     다음에 목록을 새로 받을 때 조용히 다시 올려 본다. */
+  function queueLocalRead() {
+    try {
+      const raw = localStorage.getItem(LS_QUEUE_LOCAL);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function queueLocalWrite(items) {
+    try { localStorage.setItem(LS_QUEUE_LOCAL, JSON.stringify((items || []).slice(0, 200))); } catch (e) { /* ignore */ }
+  }
+  function queueEditRead() {
+    try {
+      const raw = localStorage.getItem(LS_QUEUE_EDIT);
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch (e) { return {}; }
+  }
+  function queueEditWrite(map) {
+    try { localStorage.setItem(LS_QUEUE_EDIT, JSON.stringify(map || {})); } catch (e) { /* ignore */ }
+  }
+  function queueDelRead() {
+    try {
+      const raw = localStorage.getItem(LS_QUEUE_DEL);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function queueDelWrite(list) {
+    try { localStorage.setItem(LS_QUEUE_DEL, JSON.stringify(list || [])); } catch (e) { /* ignore */ }
+  }
+
+  /* 시트에서 받은 목록 위에 기기에만 있는 변경을 얹는다 */
+  function queueMergeLocal(items) {
+    const gone = {};
+    queueDelRead().forEach((d) => { if (d && d.id) gone[d.id] = 1; });
+    const edits = queueEditRead();
+    const out = items.filter((it) => !gone[it.id]).map((it) => {
+      const patch = edits[it.id];
+      if (!patch) return it;
+      ['name', 'reason', 'memo', 'due'].forEach((k) => { if (patch[k] !== undefined) it[k] = patch[k]; });
+      if (patch.insurers) {
+        it.insurers = (Array.isArray(patch.insurers) ? patch.insurers.join(', ') : String(patch.insurers))
+          .split(/[,，·/|]/).map((s) => s.trim()).filter(Boolean);
+      }
+      it._local = true;
+      return it;
+    });
+    const have = {};
+    out.forEach((it) => { have[it.id] = 1; });
+    queueLocalRead().forEach((raw) => {
+      if (!raw || !raw.id || have[raw.id]) return;
+      const it = normQueueItem(raw);
+      it._local = true;
+      it._added = true;
+      have[it.id] = 1;
+      out.push(it);
+    });
+    return out;
+  }
+
+  /* 시트 스크립트가 v1.12.0 이상일 때만 직접 등록·수정·삭제가 된다 */
+  function queueManageSupported() {
+    const v = String(state.queue.version || state.sheet.version || '').trim();
+    if (!v) return true;
+    return versionAtLeast(v, '1.12.0');
+  }
+
+  function queueOldScriptHint() {
+    return '시트 스크립트가 v' + (state.queue.version || state.sheet.version || '?') +
+      ' 입니다 — v1.12.0 으로 한 번만 다시 배포하면 등록·수정·삭제가 시트에 바로 반영됩니다.';
+  }
   /* 시트에는 아직 못 쓴 상태 변경이 있으면 화면에 그 값을 보인다 */
   function applyQueueOverrides(items) {
     const map = queueOverRead();
@@ -6115,7 +6217,7 @@
     try {
       const res = await api.pending();
       if (!res || !res.ok) throw new Error((res && res.error) || '시트 응답 오류');
-      const items = applyQueueOverrides((res.pending || []).map(normQueueItem).filter((p) => p.name || p.reason));
+      const items = queueMergeLocal(applyQueueOverrides((res.pending || []).map(normQueueItem).filter((p) => p.name || p.reason)));
       state.queue.items = items;
       state.queue.error = '';
       state.queue.version = String(res.version || '');
@@ -6126,13 +6228,17 @@
       if (!state.queue.items.length) {
         const cached = queueCacheRead();
         if (cached) {
-          state.queue.items = applyQueueOverrides(cached.items.map(normQueueItem));
+          state.queue.items = queueMergeLocal(applyQueueOverrides(cached.items.map(normQueueItem)));
           state.queue.cachedAt = cached.at || '';
         }
       }
     } finally {
       state.queue.loading = false;
       renderQueue();
+    }
+    // 시트에 못 보냈던 등록·수정·삭제가 있으면 조용히 다시 올려 본다 (v1.16.0)
+    if (!state.queue.error) {
+      queueFlush().catch(() => { /* 다음에 다시 */ });
     }
   }
 
@@ -6144,6 +6250,294 @@
     const now = new Date();
     const today = Date.parse(new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10) + 'T00:00:00+09:00');
     return Math.max(0, Math.round((today - t) / 86400000));
+  }
+
+  /* 시트에 못 보낸 등록·수정·삭제를 다시 올린다 (v1.16.0) */
+  async function queueFlush() {
+    if (!sheetConnected() || state.queue.error) return 0;
+    if (state.queue.flushTried >= 3) return 0;
+    if (!queueManageSupported()) return 0;
+    const dels = queueDelRead();
+    const edits = queueEditRead();
+    const locals = queueLocalRead();
+    if (!dels.length && !Object.keys(edits).length && !locals.length) return 0;
+    let done = 0;
+    // 삭제 → 수정 → 신규 순서 — 새로 넣은 건을 바로 지우는 순서가 꼬이지 않게
+    for (const d of dels.slice()) {
+      try {
+        const res = await api.deletePending(d.id, d.row, d.name);
+        if (!res || !res.ok) break;
+        queueDelWrite(queueDelRead().filter((x) => !(x && x.id === d.id)));
+        done += 1;
+      } catch (e) { break; }
+    }
+    for (const id of Object.keys(edits)) {
+      const p = edits[id];
+      try {
+        const res = await api.editPending({
+          id: id, row: p.row || 0, name: p.rowName || '', reason: p.reason,
+          insurers: p.insurers || [], memo: p.memo, due: p.due
+        });
+        if (!res || !res.ok) break;
+        const m = queueEditRead(); delete m[id]; queueEditWrite(m);
+        done += 1;
+      } catch (e) { break; }
+    }
+    for (const raw of locals.slice()) {
+      try {
+        const res = await api.addPending(raw);
+        if (!res || !res.ok) break;
+        const id = String(res.id || raw.id);
+        queueLocalWrite(queueLocalRead().filter((x) => !(x && (x.id === raw.id || x.id === id))));
+        done += 1;
+      } catch (e) { break; }
+    }
+    if (done) {
+      state.queue.flushTried += 1;
+      toast('시트에 못 보냈던 변경 ' + done + '건을 올렸습니다.');
+      state.queue.loadedAt = 0;
+      state.queue.loading = false;
+      loadQueue(true);
+    }
+    return done;
+  }
+
+  /* ---------------- 청구 대기 직접 등록 · 수정 · 삭제 (v1.16.0) ---------------- */
+  const QUEUE_TREAT_CHIPS = ['통원', '입원', '수술', '진단'];
+
+  function queueFormInsurers() {
+    const names = state.queue.qSel
+      .map((id) => state.templates.find((t) => t.id === id))
+      .filter(Boolean)
+      .map((t) => t.shortName || t.insurer);
+    const otherEl = $('#qInsOther');
+    const other = String((otherEl && otherEl.value) || '')
+      .split(/[,，·/|]/).map((s) => s.trim()).filter(Boolean)
+      .filter((n) => names.indexOf(n) < 0);
+    return names.concat(other);
+  }
+
+  function renderQueueChips() {
+    const rbox = $('#qReasonChips');
+    if (rbox) {
+      rbox.innerHTML = '';
+      QUEUE_TREAT_CHIPS.forEach((word) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip';
+        b.textContent = word;
+        b.addEventListener('click', () => {
+          const el = $('#qReason');
+          const base = String(el.value || '').replace(/\s*(통원|입원|수술|진단)\s*$/, '').trim();
+          el.value = (base ? base + ' ' : '') + word;
+          el.focus();
+        });
+        rbox.appendChild(b);
+      });
+    }
+    const ibox = $('#qInsurers');
+    if (!ibox) return;
+    ibox.innerHTML = '';
+    state.templates.forEach((t) => {
+      const on = state.queue.qSel.indexOf(t.id) >= 0;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (on ? ' on' : '');
+      b.textContent = t.shortName || t.insurer;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.dataset.ins = t.id;
+      b.addEventListener('click', () => {
+        const i = state.queue.qSel.indexOf(t.id);
+        if (i >= 0) state.queue.qSel.splice(i, 1);
+        else state.queue.qSel.push(t.id);
+        renderQueueChips();
+      });
+      ibox.appendChild(b);
+    });
+  }
+
+  function openQueueModal(it) {
+    const modal = $('#queueModal');
+    if (!modal) return;
+    const editing = !!it;
+    state.queue.editing = it || null;
+    $('#qModalTitle').textContent = editing ? '청구 대기 수정' : '청구 대기 등록';
+    $('#qModalSub').textContent = editing
+      ? '고객명·사유·보험사·예정일·메모를 고쳐 저장하면 시트에도 바로 반영됩니다.'
+      : '고객명과 사유만 적으면 됩니다. 보험사·예정일·메모는 나중에 고쳐도 됩니다.';
+    const saveBtn = $('#qSave');
+    if (saveBtn) saveBtn.textContent = editing ? '저장' : '등록';
+    const err = $('#qError');
+    if (err) err.textContent = '';
+    $('#qName').value = editing ? it.name : '';
+    $('#qReason').value = editing ? it.reason : '';
+    $('#qDue').value = (editing && it.due) ? it.due : '';
+    $('#qMemo').value = editing ? (it.memo || '') : '';
+    state.queue.qSel = editing ? insurerIdsFrom((it.insurers || []).join(',')) : [];
+    $('#qInsOther').value = editing
+      ? it.insurers.filter((n) => insurerIdsFrom(n).length === 0).join(', ')
+      : '';
+    $('#qDelete').classList.toggle('hidden', !editing);
+    renderQueueChips();
+    modal.classList.remove('hidden');
+    setTimeout(() => { const el = $('#qName'); if (el) el.focus(); }, 40);
+  }
+
+  function closeQueueModal() {
+    const modal = $('#queueModal');
+    if (modal) modal.classList.add('hidden');
+    state.queue.editing = null;
+  }
+
+  /**
+   * 새로 넣은 건을 시트로 보낸다. 실패하면 기기 기록을 남겨 두고 '이 기기에만' 으로 보인다.
+   */
+  async function queueTryAdd(it) {
+    if (!sheetConnected()) return false;
+    try {
+      const res = await api.addPending({
+        id: it.id, name: it.name, reason: it.reason,
+        insurers: (it.insurers || []).join(', '), memo: it.memo || '',
+        due: it.due || '', state: 'ready', created: it.created || todayISO(),
+        source: '앱 직접 등록'
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 저장 실패');
+      const id = String(res.id || it.id);
+      const row = Number(res.row || 0);
+      queueLocalWrite(queueLocalRead().filter((x) => !(x && (x.id === it.id || x.id === id))));
+      if (res.item) Object.assign(it, normQueueItem(res.item));
+      else { it.id = id; it.row = row; }
+      it._local = false;
+      it._added = false;
+      queueCacheWrite(state.queue.items);
+      renderQueue();
+      toast('청구 대기에 등록했습니다.');
+      return true;
+    } catch (e) {
+      toast(queueManageSupported()
+        ? '시트에는 아직 못 넣었습니다 — 이 기기에만 저장했어요. (' + (e.message || e) + ')'
+        : queueOldScriptHint(), 4600);
+      return false;
+    }
+  }
+
+  async function saveQueueItem() {
+    const err = $('#qError');
+    const name = ($('#qName').value || '').trim();
+    const reason = ($('#qReason').value || '').trim();
+    const memo = ($('#qMemo').value || '').trim();
+    const due = dayKey($('#qDue').value || '');
+    const insurers = queueFormInsurers();
+    if (!name) {
+      if (err) err.textContent = '고객명을 적어 주세요.';
+      $('#qName').focus();
+      return;
+    }
+    if (err) err.textContent = '';
+    const editing = state.queue.editing;
+
+    /* --- 수정 --- */
+    if (editing) {
+      const prevName = editing.name;
+      editing.name = name;
+      editing.reason = reason;
+      editing.insurers = insurers;
+      editing.memo = memo;
+      editing.due = due;
+      editing._local = true;
+      queueCacheWrite(state.queue.items);
+      closeQueueModal();
+      renderQueue();
+      // 기기에만 있던 건 — 기기 기록을 고치고, 시트에 보낼 수 있으면 새로 넣어 본다
+      if (editing._added) {
+        queueLocalWrite(queueLocalRead().map((raw) => (raw && raw.id === editing.id
+          ? Object.assign({}, raw, { name: name, reason: reason, insurers: insurers.join(', '), memo: memo, due: due })
+          : raw)));
+        const ok = await queueTryAdd(editing);
+        if (!ok) toast('이 기기에 저장했습니다.', 2600);
+        return;
+      }
+      const patches = queueEditRead();
+      patches[editing.id] = {
+        row: editing.row || 0, rowName: prevName, name: name, reason: reason,
+        insurers: insurers, memo: memo, due: due, at: new Date().toISOString()
+      };
+      queueEditWrite(patches);
+      try {
+        const res = await api.editPending({
+          id: editing.id, row: editing.row, name: prevName,
+          reason: reason, insurers: insurers, memo: memo, due: due
+        });
+        if (!res || !res.ok) throw new Error((res && res.error) || '시트 저장 실패');
+        const m = queueEditRead(); delete m[editing.id]; queueEditWrite(m);
+        editing._local = false;
+        if (res.item) Object.assign(editing, normQueueItem(res.item), { _local: false });
+        queueCacheWrite(state.queue.items);
+        toast('수정했습니다.');
+      } catch (e) {
+        toast(queueManageSupported()
+          ? '시트에는 아직 못 적었습니다 — 이 기기에만 저장했어요. (' + (e.message || e) + ')'
+          : queueOldScriptHint(), 4600);
+      }
+      renderQueue();
+      return;
+    }
+
+    /* --- 새 등록 --- */
+    const item = {
+      id: 'app_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      row: 0, name: name, reason: reason, insurers: insurers.join(', '),
+      memo: memo, due: due, state: 'ready', created: todayISO(),
+      source: '앱 직접 등록', filedAt: '', paidAt: ''
+    };
+    const shown = normQueueItem(item);
+    shown._local = true;
+    shown._added = true;
+    state.queue.items.unshift(shown);
+    queueCacheWrite(state.queue.items);
+    queueLocalWrite([item].concat(queueLocalRead()));
+    closeQueueModal();
+    renderQueue();
+    await queueTryAdd(shown);
+  }
+
+  async function deleteQueueItem(it) {
+    if (!it) return;
+    const label = [it.name, it.reason].filter(Boolean).join(' · ') || '(이름 없음)';
+    const ok = await askConfirm(
+      '“' + label + '” 청구 대기 건을 삭제할까요?\n시트 「청구대기」 탭에서도 함께 지웁니다.',
+      { title: '청구 대기 삭제', okText: '삭제', danger: true }
+    );
+    if (!ok) return;
+    state.queue.items = (state.queue.items || []).filter((x) => x.id !== it.id);
+    queueCacheWrite(state.queue.items);
+    // 기기에만 있던 건이면 시트에는 없으니 기기 기록만 지운다
+    if (it._added) {
+      queueLocalWrite(queueLocalRead().filter((x) => !(x && x.id === it.id)));
+      renderQueue();
+      toast('이 기기에서 지웠습니다.');
+      return;
+    }
+    const patches = queueEditRead();
+    if (patches[it.id]) { delete patches[it.id]; queueEditWrite(patches); }
+    renderQueue();
+    try {
+      const res = await api.deletePending(it.id, it.row, it.name);
+      if (!res || !res.ok) throw new Error((res && res.error) || '시트 저장 실패');
+      toast('삭제했습니다.');
+      state.queue.loadedAt = 0;
+      loadQueue(true);
+    } catch (e) {
+      const dels = queueDelRead();
+      if (!dels.some((d) => d && d.id === it.id)) {
+        dels.push({ id: it.id, row: it.row || 0, name: it.name || '', at: new Date().toISOString() });
+        queueDelWrite(dels);
+      }
+      toast(queueManageSupported()
+        ? '시트에서는 아직 못 지웠습니다 — 이 기기에서만 감췄어요. (' + (e.message || e) + ')'
+        : queueOldScriptHint(), 4600);
+      renderQueue();
+    }
   }
 
   /* 시트 스크립트가 아직 v1.11.0 이전이라 청구 대기 액션이 없는 경우 */
@@ -6194,7 +6588,7 @@
         '[배포] → [배포 관리] → ✏️ → 버전 <b>새 버전</b> → [배포]를 누르면 이 목록이 켜집니다.</div>';
     } else if (!items.length) {
       list.innerHTML = '<div class="q-empty"><strong>대기 중인 청구가 없습니다</strong>' +
-        '틱틱에서 할 일 제목을 <b>이름 + 사유</b>로 적고 <b>#보험금</b> 태그를 달면 15분 안에 이 목록에 들어옵니다.<br>' +
+        '위의 <b>＋ 등록</b>으로 바로 넣거나, 틱틱에서 할 일 제목을 <b>이름 + 사유</b>로 적고 <b>#보험금</b> 태그를 달면 15분 안에 이 목록에 들어옵니다.<br>' +
         '예: 홍길동 갑상선 결절 통원</div>';
     } else {
       const groups = state.queue.filter ? [state.queue.filter] : ['ready', 'filed', 'reviewing', 'paid'];
@@ -6267,11 +6661,19 @@
     if (it.state !== 'ready' && it.state !== 'paid') {
       actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="hist">📋 청구이력</button>');
     }
+    // 어느 단계에서든 내용·보험사·메모를 고치고 지울 수 있다 (v1.16.0)
+    actions.push('<button type="button" class="btn btn-ghost btn-sm" data-qact="edit">✏️ 수정</button>');
+    actions.push('<button type="button" class="btn btn-danger btn-sm" data-qact="del">🗑️ 삭제</button>');
+
+    const memoHtml = it.memo
+      ? '<p class="q-memo q-memo-hit" data-qact="edit" title="눌러서 메모 고치기">' +
+        esc(it.memo.length > 160 ? it.memo.slice(0, 159) + '…' : it.memo) + '</p>'
+      : '';
 
     card.innerHTML =
       '<div class="q-title"><strong>' + esc(title) + '</strong>' + (when ? '<span class="q-when">' + esc(when) + '</span>' : '') + '</div>' +
       '<div class="q-badges">' + badges + '</div>' +
-      (it.memo ? '<p class="q-memo">' + esc(it.memo.length > 120 ? it.memo.slice(0, 119) + '…' : it.memo) + '</p>' : '') +
+      memoHtml +
       '<div class="q-actions">' + actions.join('') + '</div>';
 
     card.addEventListener('click', (ev) => {
@@ -6282,6 +6684,8 @@
       if (act === 'next') { setQueueState(it, QUEUE_NEXT[it.state]); return; }
       if (act === 'prev') { setQueueState(it, QUEUE_PREV[it.state]); return; }
       if (act === 'hist') { openHistory(it.name ? queueLocalCustomerId(it.name) : null); return; }
+      if (act === 'edit') { openQueueModal(it); return; }
+      if (act === 'del') { deleteQueueItem(it); return; }
     });
     return card;
   }
@@ -6480,6 +6884,33 @@
     if ($('#queueRefresh')) $('#queueRefresh').addEventListener('click', () => {
       state.queue.loadedAt = 0;
       loadQueue(true);
+    });
+    // 직접 등록·수정·삭제 (v1.16.0)
+    if ($('#queueAdd')) $('#queueAdd').addEventListener('click', () => openQueueModal(null));
+    if ($('#qSave')) $('#qSave').addEventListener('click', saveQueueItem);
+    if ($('#qCancel')) $('#qCancel').addEventListener('click', closeQueueModal);
+    if ($('#qModalClose')) $('#qModalClose').addEventListener('click', closeQueueModal);
+    if ($('#qDelete')) $('#qDelete').addEventListener('click', () => {
+      const it = state.queue.editing;
+      if (!it) return;
+      closeQueueModal();
+      deleteQueueItem(it);
+    });
+    if ($('#queueModal')) $('#queueModal').addEventListener('click', (ev) => {
+      if (ev.target === $('#queueModal')) closeQueueModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      const modal = $('#queueModal');
+      if (modal && !modal.classList.contains('hidden')) closeQueueModal();
+    });
+    const qNameEl = $('#qName');
+    if (qNameEl) qNameEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); const r = $('#qReason'); if (r) r.focus(); }
+    });
+    ['#qReason', '#qInsOther'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); saveQueueItem(); } });
     });
     if ($('#queueFilter')) $('#queueFilter').addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-qf]');

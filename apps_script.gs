@@ -17,6 +17,9 @@
  *  · POST {action:'deleteMobilePending'} → 임시 PDF 휴지통 + 대기 목록 행 삭제 (v1.10.0)
  *  · GET  ?action=pending    → 청구대기 목록 (틱틱 #보험금 대기 건 · 진행 상태) (v1.11.0)
  *  · POST {action:'updatePending'} → 청구대기 1행의 상태(ready/filed/reviewing/paid) 변경 (v1.11.0)
+ *  · POST {action:'addPending'}    → 청구대기에 앱에서 직접 1건 등록 (v1.12.0)
+ *  · POST {action:'editPending'}   → 청구대기 1건의 이름·사유·보험사·메모·예정일 수정 (v1.12.0)
+ *  · POST {action:'deletePending'} → 청구대기 1건 삭제(행 삭제) (v1.12.0)
  *
  *  ★ v1.10.0 모바일 발송 대기 (PC 에서 만들고 폰에서 팩스) ★
  *    PC 6단계에서 「📱 모바일 발송용 임시저장」을 누르면 **비밀번호 없는 평문 PDF**를
@@ -63,8 +66,8 @@
 var SHEET_ID = '';   // 비워 두면 이 스프레드시트에 붙은 스크립트로 동작
 var T_CUSTOMERS = '고객정보';
 var T_HISTORY = '청구이력';
-var T_PENDING = '청구대기';                  // 틱틱 #보험금 → 청구 대기·진행 추적 (v1.11.0)
-var VERSION = '1.11.0';
+var T_PENDING = '청구대기';                  // 틱틱 #보험금 → 청구 대기·진행 추적 (v1.11.0) · 앱 직접 등록 (v1.12.0)
+var VERSION = '1.12.0';
 
 var DRIVE_FOLDER = '보험금 청구';            // PDF 보관함 폴더 이름 (v1.9.0)
 var MOBILE_FOLDER = '_모바일발송대기';       // 그 아래 임시 평문 PDF 폴더 (v1.10.0)
@@ -851,6 +854,133 @@ function updatePending_(b) {
   };
 }
 
+/* ---------------- 청구대기 직접 등록·수정·삭제 (v1.12.0) ----------------
+   앱 첫 화면 「청구 대기 · 진행 상황」에서 대기 건을 직접 넣고·고치고·지운다.
+   틱틱 자동 등록(sync.py)이 넣은 행도 같은 규칙으로 다루고, 이 스크립트는 손대지 않는다.
+     · addPending    : 새 행 1개(상태는 기본 ready, 출처 기본 '앱 직접 등록')
+     · editPending   : id 로 찾아 이름·사유·보험사·메모·예정일만 갈아 끼우고 갱신일을 남긴다
+     · deletePending : 그 행을 지운다 (행 번호만 알 때는 이름이 같아야 지운다 — 행이 밀려
+                       다른 사람의 청구를 지우는 사고를 막는다) */
+function pendingRow_(sh, id, rowHint, name) {
+  var headers = HEADERS[T_PENDING];
+  var rows = readRows_(sh, headers);
+  var hit = null;
+  if (id) {
+    for (var i = 0; i < rows.length; i++) {
+      if (str_(rows[i]['id']) === id) { hit = rows[i]; break; }
+    }
+  }
+  if (!hit && rowHint > 1) {
+    for (var j = 0; j < rows.length; j++) {
+      if (Number(rows[j]._row) !== rowHint) continue;
+      if (name && str_(rows[j]['이름']) !== name) {
+        return { error: '행 번호가 맞지 않습니다 — 앱에서 새로고침한 뒤 다시 시도해 주세요.' };
+      }
+      hit = rows[j]; break;
+    }
+  }
+  return { hit: hit, map: headerMap_(sh, headers) };
+}
+
+function pendingItemFromRow_(o) {
+  return {
+    row: o._row, id: str_(o['id']), name: str_(o['이름']), reason: str_(o['사유']),
+    insurers: str_(o['보험사']), memo: str_(o['메모']), due: fmtDate_(o['예정일']),
+    state: str_(o['상태']) || 'ready', created: fmtDate_(o['등록일']),
+    source: str_(o['출처']), filedAt: fmtDate_(o['접수일']), paidAt: fmtDate_(o['지급일']),
+    updatedAt: fmtStamp_(o['갱신일'])
+  };
+}
+
+function addPending_(b) {
+  var it = (b && b.item) || b || {};
+  var name = str_(it.name);
+  if (!name) return { ok: false, error: '고객명이 없습니다.' };
+  var id = str_(it.id);
+  if (!id) {
+    id = 'app_' + new Date().getTime().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  }
+  var sh = getSheet_(T_PENDING);
+  // 같은 id 가 이미 있으면 두 번 넣지 않는다 (전송이 겹쳬도 중복이 생기지 않게)
+  var found = pendingRow_(sh, id, 0, '');
+  if (found.hit) {
+    return { ok: true, version: VERSION, duplicate: true, id: id, row: found.hit._row,
+             item: pendingItemFromRow_(found.hit) };
+  }
+  var dates = nowDates_();
+  var state0 = PENDING_STATES.indexOf(str_(it.state)) >= 0 ? str_(it.state) : 'ready';
+  var values = {
+    'id': id,
+    '이름': name,
+    '사유': str_(it.reason),
+    '보험사': joinList_(it.insurers),
+    '메모': str_(it.memo),
+    '예정일': fmtDate_(it.due),
+    '상태': state0,
+    '등록일': fmtDate_(it.created) || dates.day,
+    '출처': str_(it.source) || '앱 직접 등록',
+    '접수일': '',
+    '지급일': '',
+    '갱신일': dates.stamp
+  };
+  var row = appendRowByHeaders_(sh, T_PENDING, values);
+  var after = pendingRow_(sh, id, row, '');
+  return {
+    ok: true, version: VERSION, id: id, row: row,
+    item: after.hit ? pendingItemFromRow_(after.hit) : {
+      row: row, id: id, name: name, reason: str_(it.reason),
+      insurers: joinList_(it.insurers), memo: str_(it.memo), due: fmtDate_(it.due),
+      state: state0, created: values['등록일'], source: values['출처'], filedAt: '', paidAt: ''
+    }
+  };
+}
+
+function editPending_(b) {
+  var id = str_(b && b.id);
+  var rowHint = Number((b && b.row) || 0);
+  var sh = getSheet_(T_PENDING);
+  var found = pendingRow_(sh, id, rowHint, str_(b && b.name));
+  if (found.error) return { ok: false, error: found.error };
+  var hit = found.hit;
+  if (!hit) return { ok: false, error: '청구대기에서 그 건을 찾지 못했습니다: ' + (id || rowHint) };
+  var map = found.map;
+  var cols = { '이름': 'name', '사유': 'reason', '보험사': 'insurers', '메모': 'memo', '예정일': 'due' };
+  Object.keys(cols).forEach(function (col) {
+    var key = cols[col];
+    if (map[col] < 0 || b[key] === undefined || b[key] === null) return;
+    var v = b[key];
+    if (col === '예정일') v = fmtDate_(v);
+    else if (col === '보험사') v = joinList_(v);
+    else v = str_(v);
+    sh.getRange(hit._row, map[col] + 1, 1, 1).setValue(v);
+  });
+  if (map['갱신일'] >= 0) sh.getRange(hit._row, map['갱신일'] + 1, 1, 1).setValue(nowDates_().stamp);
+  var after = pendingRow_(sh, id, hit._row, '');
+  return {
+    ok: true, version: VERSION, id: str_(id || hit['id']), row: hit._row,
+    item: after.hit ? pendingItemFromRow_(after.hit) : null
+  };
+}
+
+function deletePending_(b) {
+  var id = str_(b && b.id);
+  var rowHint = Number((b && b.row) || 0);
+  var sh = getSheet_(T_PENDING);
+  var found = pendingRow_(sh, id, rowHint, str_(b && b.name));
+  if (found.error) return { ok: false, error: found.error };
+  var hit = found.hit;
+  if (!hit) {
+    // 이미 없는 건이면 실패가 아니다 — 앱은 목록에서 지우면 된다
+    return { ok: true, version: VERSION, deleted: false, id: id, gone: true };
+  }
+  var label = pendingItemFromRow_(hit);
+  sh.deleteRow(hit._row);
+  return {
+    ok: true, version: VERSION, deleted: true, id: str_(id || label.id), row: hit._row,
+    name: label.name, reason: label.reason
+  };
+}
+
 /* ---------------- 웹앱 ---------------- */
 function doGet(e) {
   var p = (e && e.parameter) || {};
@@ -971,6 +1101,9 @@ function doPost(e) {
       return json_({ ok: true, customer: r0, version: VERSION });
     }
     if (action === 'updatePending') return json_(updatePending_(body));
+    if (action === 'addPending') return json_(addPending_(body));
+    if (action === 'editPending') return json_(editPending_(body));
+    if (action === 'deletePending') return json_(deletePending_(body));
     if (action === 'encryptAll') return json_(encryptAll_(body));
     return json_({ ok: false, error: '알 수 없는 요청: ' + action });
   } catch (err) {
@@ -1074,9 +1207,16 @@ function setup() {
   var c = getSheet_(T_CUSTOMERS);
   var h = getSheet_(T_HISTORY);
   var m = getSheet_(T_MOBILE);   // v1.10.0 — 모바일 발송 대기
+  var q = getSheet_(T_PENDING);  // v1.12.0 — 청구 대기 · 진행 상황 (앱 직접 등록 포함)
   styleHeader_(c, HEADERS[T_CUSTOMERS].length);
   styleHeader_(h, HEADERS[T_HISTORY].length);
   styleHeader_(m, HEADERS[T_MOBILE].length);
+  styleHeader_(q, HEADERS[T_PENDING].length);
+  q.setColumnWidth(1, 130);
+  q.setColumnWidth(2, 110);
+  q.setColumnWidth(3, 240);
+  q.setColumnWidth(4, 160);
+  q.setColumnWidth(5, 260);
   m.setColumnWidth(6, 260);
   m.setColumnWidth(8, 160);
   c.setColumnWidths(1, 10, 120);

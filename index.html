@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.15.3" />
+<link rel="stylesheet" href="styles.css?v=1.16.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -51,9 +51,12 @@
       <div class="queue-head">
         <div>
           <h2 class="panel-title">청구 대기 · 진행 상황</h2>
-          <p class="panel-sub">틱틱 <b>#보험금</b>으로 적어 둔 건이 여기 모입니다. 카드를 누르면 그 고객·사유·보험사로 1단계부터 청구가 시작됩니다.</p>
+          <p class="panel-sub">틱틱 <b>#보험금</b>으로 적어 둔 건과 여기서 직접 등록한 건이 모입니다. 카드를 누르면 그 고객·사유·보험사로 1단계부터 청구가 시작됩니다.</p>
         </div>
-        <button id="queueRefresh" class="btn btn-ghost btn-sm" title="시트에서 다시 불러오기">↻</button>
+        <div class="queue-head-btns">
+          <button id="queueAdd" class="btn btn-primary btn-sm" type="button" title="청구 대기 건 직접 등록">＋ 등록</button>
+          <button id="queueRefresh" class="btn btn-ghost btn-sm" type="button" title="시트에서 다시 불러오기">↻</button>
+        </div>
       </div>
       <div id="queueSummary" class="queue-summary"></div>
       <div id="queueFilter" class="queue-filter"></div>
@@ -747,6 +750,45 @@
   </div>
 </div>
 
+<!-- ===== 청구 대기 직접 등록 · 수정 (v1.16.0) ===== -->
+<div id="queueModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="qModalTitle">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3 id="qModalTitle">청구 대기 등록</h3>
+        <p class="modal-sub" id="qModalSub">고객명과 사유만 적으면 됩니다. 보험사·예정일·메모는 나중에 고쳐도 됩니다.</p>
+      </div>
+      <button id="qModalClose" class="icon-btn close-x" type="button" title="닫기">✕</button>
+    </div>
+    <div class="field-grid">
+      <label class="field"><span>고객명 <b style="color:#c0392b">*</b></span>
+        <input id="qName" type="text" placeholder="홍길동" autocomplete="off" />
+      </label>
+      <label class="field"><span>예정일</span><input id="qDue" type="date" />
+      </label>
+    </div>
+    <label class="field"><span>사유·항목</span>
+      <input id="qReason" type="text" placeholder="예: 갑상선 결절 통원" autocomplete="off" />
+    </label>
+    <div id="qReasonChips" class="queue-chips"></div>
+    <div class="field-label">보험사 <em>여러 곳을 함께 고를 수 있습니다</em></div>
+    <div id="qInsurers" class="queue-chips"></div>
+    <label class="field"><span>기타 보험사 <em>목록에 없으면 직접 입력 (쉼표로 여러 개)</em></span>
+      <input id="qInsOther" type="text" placeholder="예: 교보생명, 롯데손해보험" autocomplete="off" />
+    </label>
+    <label class="field"><span>메모</span>
+      <textarea id="qMemo" rows="3" placeholder="예: 12/10 진단서 받음 · 12/12 서류 전달"></textarea>
+    </label>
+    <p id="qError" class="error-text"></p>
+    <div class="modal-actions">
+      <button id="qDelete" class="btn btn-danger hidden" type="button">삭제</button>
+      <span class="spacer"></span>
+      <button id="qCancel" class="btn btn-ghost" type="button">취소</button>
+      <button id="qSave" class="btn btn-primary" type="button">저장</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===== 확인 대화상자 (브라우저 기본 확인창 대신 — 미니앱·웹 공용) ===== -->
 <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
   <div class="modal-card confirm-card">
@@ -766,6 +808,6 @@
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
 <script src="crop.js?v=1.14.4"></script>
-<script src="app.js?v=1.15.3"></script>
+<script src="app.js?v=1.16.0"></script>
 </body>
 </html>

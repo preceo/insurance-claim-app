@@ -1023,3 +1023,10 @@ body.crop-open { overflow: hidden; }
   background: #fff7e6; border: 1.5px solid #f0d49a; color: #6d4a00; font-size: 12.5px; font-weight: 700;
 }
 .queue-claim-bar span { flex: 1 1 auto; }
+/* v1.16.0 — 직접 등록·수정 */
+.queue-head-btns { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.queue-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 12px; }
+.queue-chips .chip { padding: 6px 11px; font-size: 12px; }
+.q-memo-hit { cursor: pointer; }
+.q-card .btn-danger { padding: 7px 10px; font-size: 12px; }
+#qInsurers:empty, #qReasonChips:empty { display: none; }
