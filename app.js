@@ -1,5 +1,5 @@
 /* ============================================================
-   클레임메이트 · 보험금 청구서 자동 작성 (v1.14.0)
+   클레임메이트 · 보험금 청구서 자동 작성 (v1.14.1)
    - 암호화: CryptoJS AES-256 (OpenSSL salted, "U2FsdGVkX1..." 형식)
    - PDF: pdf-lib + fontkit + NanumGothic(내장)
    - 저장: localStorage + Google 시트(고객정보·청구이력) 자동 저장
@@ -42,6 +42,9 @@
               (2) PC 6단계 **📱 모바일 발송용 임시저장** → 드라이브 '보험금 청구/_모바일발송대기'에
                   평문 PDF + 시트 '모바일발송대기' 목록 → 핸드폰 상단 **📱 모바일 발송 대기**에서
                   목록을 골라 팩스번호 복사·📤 공유(모바일팩스) → 공유가 끝나면 임시 파일 자동 삭제
+   - v1.14.1: 현대해상 1p·5p 수정 — 피보험자·계약자 성명과 예금주를 칸 가운데로, 안내방법 '문자' 기본 체크,
+              치료경위에서 '[진단명]' 접두어를 빼고 줄을 조금 위로 올려 아래 경계선·교통사고 칸을 가리지 않게,
+              5p 동의일자(2026/12/09)와 동의자 본인 성명·서명, 만 14세 미만이면 법정대리인 성명·서명까지 기재
    ============================================================ */
 (function () {
   'use strict';
@@ -53,7 +56,7 @@
   const LS_HIST_HIDDEN = 'cm.histHidden.v1';    // 화면에서 감춘 청구이력 id (v1.8.3)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.14.0';
+  const APP_VERSION = '1.14.1';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -3718,23 +3721,35 @@
     return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
 
-  /* 피보험자가 만 19세 미만인지 — 주민번호 앞자리·성별자리로 계산(잠금 상태면 알 수 없음) */
-  function insuredIsMinor() {
+  /* 피보험자 만 나이 — 주민번호 앞자리·성별자리로 계산한다(모르면 null) */
+  function insuredAgeNow() {
     const c = currentCustomer();
-    if (!c) return false;
+    if (!c) return null;
     const d = rrnDigitsOf(c);
-    if (d.length !== 13) return false;
+    if (d.length !== 13) return null;
     const g = d.charAt(6);
     let year = 0;
     if ('3478'.indexOf(g) >= 0) year = 2000 + Number(d.slice(0, 2));
     else if ('1256'.indexOf(g) >= 0) year = 1900 + Number(d.slice(0, 2));
     else if (g === '9' || g === '0') year = 1800 + Number(d.slice(0, 2));
-    if (!year) return false;
+    if (!year) return null;
     const now = new Date();
     let age = now.getFullYear() - year;
     const mm = Number(d.slice(2, 4)), dd = Number(d.slice(4, 6));
     if (now.getMonth() + 1 < mm || (now.getMonth() + 1 === mm && now.getDate() < dd)) age -= 1;
-    return age < 19;
+    return age;
+  }
+
+  /* 피보험자가 만 19세 미만인지 — 주민번호 앞자리·성별자리로 계산(잠금 상태면 알 수 없음) */
+  function insuredIsMinor() {
+    const age = insuredAgeNow();
+    return age != null && age < 19;
+  }
+
+  /* 만 14세 미만 — 개인정보 처리 동의는 법정대리인이 서명한다(5p 동의자 법정대리인 칸) */
+  function insuredIsUnder14() {
+    const age = insuredAgeNow();
+    return age != null && age < 14;
   }
 
   /* 청구 유형 읽기 — 양식마다 코드가 달라(입원/통원 vs 입원일당/실손의료비) 뜻으로 맞춘다 */
@@ -4349,16 +4364,31 @@
       return signerSig;
     }
 
-    // 현대해상 양식에는 진단명 칸이 없다 → 치료경위에 함께 기재
+    // 진단명 칸이 없는 양식(현대해상)은 치료경위에 함께 기재한다.
+    // tpl.detailDiagnosisLabel === '' 이면 접두어 없이 진단명만 앞에 붙인다(v1.14.1 현대해상).
     let detailText = incident.detail;
     if (incident.diagnosis && !tpl.fields.diagnosis) {
-      detailText = '[진단명] ' + incident.diagnosis + (detailText ? ' · ' + detailText : '');
+      const diagLabel = tpl.detailDiagnosisLabel == null ? '[진단명] ' : tpl.detailDiagnosisLabel;
+      detailText = diagLabel + incident.diagnosis + (detailText ? ' · ' + detailText : '');
     }
 
-    // 배경 덮기(안내문구 위에 기재하는 칸)
+    /* 칸을 채울지 결정하는 조건 (when)
+       separate : 계약자가 피보험자와 다를 때만 (법정대리인·수익자 칸)
+       under14  : 피보험자가 만 14세 미만이고 계약자가 다른(=법정대리인) 때만 */
+    const separateParty = !sameParty;
+    const under14Party = separateParty && insuredIsUnder14();
+    const skipByWhen = (f) => {
+      if (!f || !f.when) return false;
+      if (f.when === 'separate') return !separateParty;
+      if (f.when === 'under14') return !under14Party;
+      return false;
+    };
+
+    // 배경 덮기(안내문구 위에 기재하는 칸) — 쓰지 않는 칸(when)의 덮개는 건너뛴다
     Object.keys(tpl.fields).forEach((k) => {
       const f = tpl.fields[k];
       if (!f.cover) return;
+      if (skipByWhen(f)) return;
       const page = pageAt(f);
       page.drawRectangle({
         x: f.cover.x, y: page.getHeight() - f.cover.y - f.cover.h, width: f.cover.w, height: f.cover.h,
@@ -4371,7 +4401,7 @@
       const f = tpl.fields[key];
       if (isSignKey(key)) continue;
       // 계약자·법정대리인 전용 칸 — 본인 청구(동일)면 비워 둔다
-      if (f.when === 'separate' && sameParty) continue;
+      if (skipByWhen(f)) continue;
       // 부서명·하시는 일·주소·회사명은 선택한 경우에만 기재
       if ((tpl.optionalFields || []).indexOf(key) >= 0 && !opt.include[key]) continue;
       // 보상안내 받으실 분 휴대전화 — 보험계약자·피보험자를 고른 경우에만 기재
@@ -4573,7 +4603,7 @@
     for (const k of Object.keys(tpl.fields)) {
       if (!isSignKey(k)) continue;
       const f = tpl.fields[k];
-      if (f.when === 'separate' && sameParty) continue;
+      if (skipByWhen(f)) continue;
       const sig = sigForPerson(personOfKey(k));
       await drawSignatureImage(doc, f, sig);
     }
