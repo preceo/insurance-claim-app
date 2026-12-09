@@ -3,7 +3,7 @@
   var rows = [
     { id: 'tt_t1', name: '김민수', reason: '갑상선 결절 통원', insurers: 'KB, 현대', memo: '초음파 재검 후 진단서 첨부', due: '2026-12-12', state: 'ready', created: '2026-12-10', source: '틱틱 #보험금 (생성 12/10)', filedAt: '', paidAt: '' },
     { id: 'tt_t2', name: '이서연', reason: '허리 디스크 입원', insurers: 'DB', memo: '', due: '', state: 'filed', created: '2026-11-28', source: '틱틱 #보험금 (생성 11/28)', filedAt: '2026-12-02', paidAt: '' },
-    { id: 'tt_t3', name: '홍길동', reason: '무릎 관절 수술', insurers: '삼성, 메리츠', memo: '', due: '', state: 'reviewing', created: '2026-11-20', source: '틱틱 #보험금 (생성 11/20)', filedAt: '2026-12-08', paidAt: '' },
+    { id: 'tt_t3', name: '홍길동', reason: '무릎 관절 수술', insurers: '삼성, 메리츠', memo: '', due: '', state: 'reviewing', created: '2026-11-20', source: '틱틱 #보험금 (생성 11/20)', filedAt: '2026-11-24', paidAt: '' },
     { id: 'tt_t4', name: '박민수', reason: '폐렴 통원', insurers: 'KB', memo: '', due: '', state: 'paid', created: '2026-11-01', source: '틱틱 #보험금 (생성 11/01)', filedAt: '2026-11-03', paidAt: '2026-11-15' }
   ];
   window.__calls = [];
