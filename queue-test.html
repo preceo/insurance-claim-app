@@ -2,85 +2,765 @@
 <html lang="ko" data-wide>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="theme-color" content="#0f2540" />
 <title>클레임메이트 · 청구 대기 화면 테스트</title>
 <link rel="stylesheet" href="styles.css?v=1.15.0" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
-<!-- 임시 검사용 화면: app.js 를 그대로 불러오고 통신만 가짜로 바꾼다. 실제 고객 자료 없음. -->
-<script>
-(function () {
-  var rows = [
-    { id: 'tt_t1', name: '김민수', reason: '갑상선 결절 통원', insurers: 'KB, 현대', memo: '초음파 재검 후 진단서 첨부', due: '2026-12-12', state: 'ready', created: '2026-12-10', source: '틱틱 #보험금 (생성 12/10)', filedAt: '', paidAt: '' },
-    { id: 'tt_t2', name: '이서연', reason: '허리 디스크 입원', insurers: 'DB', memo: '', due: '', state: 'filed', created: '2026-11-28', source: '틱틱 #보험금 (생성 11/28)', filedAt: '2026-12-02', paidAt: '' },
-    { id: 'tt_t3', name: '홍길동', reason: '무릎 관절 수술', insurers: '삼성, 메리츠', memo: '', due: '', state: 'reviewing', created: '2026-11-20', source: '틱틱 #보험금 (생성 11/20)', filedAt: '2026-12-08', paidAt: '' },
-    { id: 'tt_t4', name: '박민수', reason: '폐렴 통원', insurers: 'KB', memo: '', due: '', state: 'paid', created: '2026-11-01', source: '틱틱 #보험금 (생성 11/01)', filedAt: '2026-11-03', paidAt: '2026-11-15' }
-  ];
-  window.__calls = [];
+<script src="queue-test.js"></script>
+<div id="app">
 
-  // 저장소를 건드리지 않는다 (같은 주소의 실제 앱 설정을 덮어쓰지 않게 setItem 은 비운다)
-  var origGet = Storage.prototype.getItem;
-  Storage.prototype.getItem = function (k) {
-    if (k === 'cm.settings.v1') return JSON.stringify({ sheetUrl: 'https://mock.local/exec', sheetAuto: false });
-    return null;
-  };
-  Storage.prototype.setItem = function () {};
+  <!-- ===== 상단 ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CM</span>
+      <div class="brand-text">
+        <strong>클레임메이트</strong>
+        <span>보험금 청구서 자동 작성</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btnMobile" class="icon-btn mob-btn" title="📱 모바일 발송 대기">📱<span id="mobileBadge" class="mob-badge hidden">0</span></button>
+      <button id="btnLock" class="icon-btn" title="잠금 상태">🔒</button>
+      <button id="btnHistory" class="icon-btn" title="청구이력">📋</button>
+      <button id="btnSheet" class="icon-btn" title="구글 시트 연동">☁️</button>
+      <button id="btnSettings" class="icon-btn" title="설정">⚙️</button>
+    </div>
+  </header>
 
-  function mockAction(action, body) {
-    if (action === 'ping') return { ok: true, version: '1.11.0' };
-    if (action === 'customers') return { ok: true, customers: [] };
-    if (action === 'history') return { ok: true, history: [] };
-    if (action === 'pending') return { ok: true, version: '1.11.0', count: rows.length, pending: rows };
-    if (action === 'updatePending') {
-      window.__calls.push({ action: action, id: body.id, state: body.state });
-      rows.forEach(function (r) {
-        if (r.id === body.id) {
-          r.state = body.state;
-          if (body.state === 'filed' && !r.filedAt) r.filedAt = '2026-12-10';
-          if (body.state === 'paid') r.paidAt = '2026-12-10';
-        }
-      });
-      return { ok: true, id: body.id, state: body.state, filedAt: '2026-12-10' };
-    }
-    if (action === 'saveClaim') return { ok: true, customer: { row: 2, status: 'updated' }, history: { row: 4 } };
-    return { ok: false, error: '알 수 없는 요청: ' + action };
-  }
+  <!-- ===== 진행 표시 ===== -->
+  <nav class="steps" id="steps">
+    <button class="step" data-step="1"><i>1</i><span>보험사</span></button>
+    <button class="step" data-step="2"><i>2</i><span>고객</span></button>
+    <button class="step" data-step="3"><i>3</i><span>청구내용</span></button>
+    <button class="step" data-step="4"><i>4</i><span>서명</span></button>
+    <button class="step" data-step="5"><i>5</i><span>첨부</span></button>
+    <button class="step" data-step="6"><i>6</i><span>발행</span></button>
+  </nav>
 
-  // JSONP(<script src>) 가로채기 — 실제 앱 코드의 jsonp() 를 그대로 태운다
-  var origCreate = document.createElement.bind(document);
-  document.createElement = function (tag) {
-    var el = origCreate(tag);
-    if (String(tag).toLowerCase() === 'script') {
-      var real = '';
-      Object.defineProperty(el, 'src', {
-        configurable: true,
-        set: function (v) {
-          real = v;
-          var q = v.split('?')[1] || '';
-          var params = {};
-          q.split('&').forEach(function (kv) {
-            var i = kv.indexOf('=');
-            if (i < 0) return;
-            params[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
-          });
-          var cb = params.callback;
-          var data = mockAction(params.action || 'ping', params);
-          setTimeout(function () { if (cb && window[cb]) window[cb](data); }, 10);
-        },
-        get: function () { return real; }
-      });
-    }
-    return el;
-  };
+  <main id="main">
 
-  window.fetch = function (url, opts) {
-    var body = {};
-    try { body = JSON.parse((opts && opts.body) || '{}'); } catch (e) {}
-    var data = mockAction(body.action || 'ping', body);
-    return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve(data); } });
-  };
-})();
-</script>
+    <!-- ===== 청구 대기 · 진행 상황 (v1.15.0) ===== -->
+    <section id="claimQueue" class="queue hidden">
+      <div class="queue-head">
+        <div>
+          <h2 class="panel-title">청구 대기 · 진행 상황</h2>
+          <p class="panel-sub">틱틱 <b>#보험금</b>으로 적어 둔 건이 여기 모입니다. 카드를 누르면 그 고객·사유·보험사로 1단계부터 청구가 시작됩니다.</p>
+        </div>
+        <button id="queueRefresh" class="btn btn-ghost btn-sm" title="시트에서 다시 불러오기">↻</button>
+      </div>
+      <div id="queueSummary" class="queue-summary"></div>
+      <div id="queueFilter" class="queue-filter"></div>
+      <div id="queueList" class="queue-list"></div>
+      <p id="queueNote" class="mini-note"></p>
+    </section>
+
+    <div id="queueClaimBar" class="queue-claim-bar hidden">
+      <span id="queueClaimText"></span>
+      <button id="queueClaimClear" class="btn btn-ghost btn-xs" type="button">연결 해제</button>
+    </div>
+
+    <!-- ===== 1. 보험사 선택 ===== -->
+    <section class="panel" data-panel="1">
+      <h2 class="panel-title">보험사를 선택하세요</h2>
+      <p class="panel-sub">여러 보험사를 함께 선택하면 한 번의 입력·서명·첨부로 <b>보험사별 청구서</b>를 만들어 드립니다.</p>
+
+      <div id="selBar" class="sel-bar hidden">
+        <div class="sel-bar-body">
+          <strong id="selCount">1곳 선택</strong>
+          <span id="selNames"></span>
+        </div>
+        <button id="selClear" class="btn btn-ghost btn-sm">선택 해제</button>
+      </div>
+
+      <div id="insurerList" class="insurer-list"></div>
+      <div class="note-box">
+        <strong>양식 안내</strong>
+        <p>손해보험사 <b>11곳</b>의 공식 청구서 양식을 탑재했습니다. 보험사를 고르면 그 양식에 맞춰 기재되고, 발행 화면에 그 보험사 <b>청구 팩스번호</b>가 함께 표시됩니다. 여러 곳을 고르면 선택한 순서대로 <b>보험사별 PDF</b>가 각각 만들어집니다.</p>
+      </div>
+    </section>
+
+    <!-- ===== 2. 고객 선택 ===== -->
+    <section class="panel" data-panel="2">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">고객을 선택하세요</h2>
+          <p class="panel-sub" id="custSub">주민번호는 이 기기에 암호화되어 저장됩니다 · 구글 시트 연결 시 비공개 시트에도 기록됩니다.</p>
+        </div>
+        <div class="head-btns">
+          <button id="btnSheetCustomers" class="btn btn-ghost btn-sm">☁️ 시트 고객</button>
+          <button id="btnAddCustomer" class="btn btn-ghost btn-sm">＋ 새 고객</button>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <input id="custSearch" type="search" placeholder="이름 · 연락처 뒤 4자리로 검색" autocomplete="off" />
+      </div>
+      <p class="list-count" id="custCount"></p>
+
+      <div id="lockBanner" class="lock-banner">
+        🔒 주민번호·고객정보를 보려면 마스터 비밀번호로 잠금을 해제하세요.
+        <button id="btnUnlock" class="btn btn-sm btn-primary">잠금 해제</button>
+      </div>
+
+      <p class="list-label" id="custListLabel">최근 청구한 고객</p>
+      <div id="customerList" class="customer-list"></div>
+
+      <!-- 계약자 · 수익자 (본인 청구면 그대로 통과) -->
+      <div class="party-box" id="contractorBox">
+        <div class="party-head">
+          <span class="party-title">계약자 · 수익자 정보</span>
+          <span class="party-sub" id="contractorWho">고객을 먼저 선택하세요</span>
+        </div>
+
+        <div id="contractorSuggest" class="suggest-banner hidden">
+          <span class="suggest-text" id="contractorSuggestText"></span>
+          <button id="btnApplySuggest" class="btn btn-primary btn-sm" type="button">불러오기</button>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="chkContractorSame" checked />
+          <span>피보험자와 동일 <em id="contractorSameHint">본인 청구 — 계약자·수익자 칸에 피보험자 정보가 그대로 찍힙니다</em></span>
+        </label>
+
+        <div id="contractorFields" class="hidden">
+          <div class="field-grid">
+            <label class="field">
+              <span>계약자 성명</span>
+              <input id="fContractorName" type="text" placeholder="예: 김영희" />
+            </label>
+            <label class="field">
+              <span>피보험자와의 관계</span>
+              <select id="fContractorRelation">
+                <option value="">선택</option>
+                <option value="부모">부모</option>
+                <option value="배우자">배우자</option>
+                <option value="자녀">자녀</option>
+                <option value="기타">기타</option>
+              </select>
+            </label>
+          </div>
+          <label class="field hidden" id="contractorRelationEtcWrap">
+            <span>관계 직접 입력</span>
+            <input id="fContractorRelationEtc" type="text" placeholder="예: 조부모" />
+          </label>
+          <label class="field">
+            <span>계약자 주민등록번호</span>
+            <input id="fContractorRrn" type="text" inputmode="numeric" maxlength="14" placeholder="700101-2345678" />
+          </label>
+          <div class="row-btns">
+            <button id="btnPickContractor" class="btn btn-ghost btn-sm" type="button">☁️ 저장 고객에서 계약자 불러오기</button>
+          </div>
+          <label class="switch-row">
+            <input type="checkbox" id="chkContractorAccount" checked />
+            <span>수익자 계좌도 계약자 계좌 사용 <em>계약자를 불러올 때 계약자 은행·계좌를 수령 계좌로 채우고 예금주도 계약자로 맞춥니다</em></span>
+          </label>
+          <p class="mini-note" id="contractorNote"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 3. 청구 내용 ===== -->
+    <section class="panel" data-panel="3">
+      <h2 class="panel-title">청구 내용을 입력하세요</h2>
+      <p class="panel-sub" id="selectedCustomerLine"></p>
+
+      <div class="field-grid">
+        <label class="field">
+          <span>사고·발병일</span>
+          <input type="date" id="fAccidentDate" />
+        </label>
+        <label class="field">
+          <span>시각 (선택)</span>
+          <input type="time" id="fAccidentTime" />
+        </label>
+      </div>
+
+      <span class="field-label">사고 유형</span>
+      <div class="chips" id="chipsAccidentType" data-field="accidentType">
+        <button class="chip" data-value="질병">질병</button>
+        <button class="chip" data-value="상해">상해</button>
+        <button class="chip" data-value="교통사고">교통사고</button>
+      </div>
+
+      <span class="field-label">접수 구분</span>
+      <div class="chips" id="chipsClaimKind" data-field="claimKind">
+        <button class="chip" data-value="신규">최초 청구</button>
+        <button class="chip" data-value="추가">동일사고 추가</button>
+      </div>
+
+      <span class="field-label">치료 형태</span>
+      <div class="chips" id="chipsTreatType" data-field="treatType">
+        <button class="chip" data-value="입원">입원</button>
+        <button class="chip" data-value="통원">통원</button>
+      </div>
+
+      <span class="field-label">청구 담보</span>
+      <div class="chips" id="chipsCoverage" data-field="claimCoverage">
+        <button class="chip" data-value="실손의료비">실손의료비</button>
+        <button class="chip" data-value="입원일당">입원일당</button>
+        <button class="chip" data-value="진단비">진단비</button>
+        <button class="chip" data-value="수술비">수술비</button>
+        <button class="chip" data-value="사망">사망</button>
+        <button class="chip" data-value="장해">후유장해</button>
+        <button class="chip" data-value="비용">비용</button>
+      </div>
+
+      <label class="field">
+        <span>진단명 (병명)</span>
+        <input type="text" id="fDiagnosis" placeholder="예: 급성 위염 (K29.7)" />
+      </label>
+      <label class="field">
+        <span>병원명</span>
+        <input type="text" id="fHospital" placeholder="예: 분당서울대병원 소화기내과" />
+      </label>
+      <label class="field">
+        <span>사고 장소</span>
+        <input type="text" id="fPlace" placeholder="예: 하남시 감일동 사무실" />
+      </label>
+      <label class="field">
+        <span>사고경위 · 아픈 부위</span>
+        <textarea id="fDetail" rows="3" placeholder="예: 11월 18일 오전 업무 중 복통과 속쓰림으로 응급실 진료 후 처방받음"></textarea>
+      </label>
+
+      <span class="field-label">보상안내 받으실 분 <em>복수 선택 가능</em></span>
+      <div class="chips" id="chipsRecipient">
+        <button class="chip" data-value="contractor">보험계약자</button>
+        <button class="chip" data-value="insured">피보험자</button>
+        <button class="chip" data-value="other">기타</button>
+      </div>
+      <div id="recipientFields" class="field-grid">
+        <label class="field">
+          <span>받으실 분 성명</span>
+          <input type="text" id="fRecipientName" placeholder="예: 김혜민" />
+        </label>
+        <label class="field">
+          <span>받으실 분 연락처</span>
+          <input type="text" id="fRecipientPhone" inputmode="tel" maxlength="20" placeholder="010-0000-0000" />
+        </label>
+      </div>
+      <div class="row-btns">
+        <button id="btnRecipientAuto" class="btn btn-ghost btn-sm" type="button">↺ 고른 분 정보로 채우기</button>
+      </div>
+      <p class="mini-note" id="recipientHint">보험계약자·피보험자를 고르면 성명·연락처가 자동으로 채워집니다. 비어 있거나 고칠 부분은 직접 입력하세요.</p>
+      <label class="field hidden" id="recipientRelationWrap">
+        <span>피보험자와의 관계</span>
+        <input type="text" id="fRecipientRelation" placeholder="예: 배우자" />
+      </label>
+      <div id="notifyBox" class="hidden">
+        <span class="field-label">보상안내 방법 <em>청구서 안내방법 칸에 V 표시</em></span>
+        <div class="chips" id="chipsNotify"></div>
+      </div>
+
+      <div id="includeBox" class="opt-box">
+        <span class="field-label">1페이지 선택 기재 <em>필요한 항목만 체크</em></span>
+        <label class="opt-row">
+          <input type="checkbox" data-k="company" />
+          <span>회사명</span>
+          <input id="fCompany" class="opt-input" type="text" placeholder="프라임에셋" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="dept" />
+          <span>부서명</span>
+          <input id="fDept" class="opt-input" type="text" placeholder="감일지점" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="job" />
+          <span>하시는 일</span>
+          <input id="fJob" class="opt-input" type="text" placeholder="보험설계" disabled />
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" data-k="address" />
+          <span>주소</span>
+          <input id="fAddress" class="opt-input" type="text" placeholder="성남시 분당구 …" disabled />
+        </label>
+        <p class="mini-note">체크하지 않은 항목은 청구서에 빈칸으로 남습니다.</p>
+      </div>
+
+      <span class="field-label">보험금 수령 계좌</span>
+      <div class="chips" id="chipsAccount">
+        <button class="chip" data-value="auto">자동이체계좌 요청</button>
+        <button class="chip" data-value="direct">계좌 직접 입력</button>
+      </div>
+      <div id="accountFields">
+        <div class="field-grid">
+          <label class="field">
+            <span>은행</span>
+            <input type="text" id="fBank" placeholder="국민은행" />
+          </label>
+          <label class="field">
+            <span>예금주</span>
+            <input type="text" id="fHolder" placeholder="김민수" />
+          </label>
+        </div>
+        <label class="field">
+          <span>계좌번호</span>
+          <input type="text" id="fAccount" inputmode="numeric" placeholder="012-3456-7891011" />
+        </label>
+      </div>
+      <label class="field">
+        <span>작성일</span>
+        <input type="date" id="fWriteDate" />
+      </label>
+    </section>
+
+    <!-- ===== 4. 서명 ===== -->
+    <section class="panel" data-panel="4">
+      <h2 class="panel-title">서명을 그려주세요</h2>
+      <p class="panel-sub" id="signSub">손가락 또는 마우스로 서명하면 청구서 서명란에 그대로 찍힙니다.</p>
+
+      <div id="partyLine" class="party-line"></div>
+
+      <span class="field-label" id="signLabel1">피보험자 서명</span>
+      <div class="sign-wrap">
+        <canvas id="signPad"></canvas>
+        <div id="signHint" class="sign-hint">여기에 서명</div>
+      </div>
+      <div class="row-btns">
+        <button id="btnSignClear" class="btn btn-ghost">지우기</button>
+        <button id="btnSignType" class="btn btn-ghost">이름으로 대신</button>
+      </div>
+
+      <div id="beneficiaryBox" class="hidden">
+        <span class="field-label" id="signLabel2">계약자(법정대리인·수익자) 서명</span>
+        <div class="sign-wrap">
+          <canvas id="signPad2"></canvas>
+          <div id="signHint2" class="sign-hint">계약자 서명</div>
+        </div>
+        <div class="row-btns">
+          <button id="btnSign2Clear" class="btn btn-ghost">지우기</button>
+          <button id="btnSign2Type" class="btn btn-ghost">이름으로 대신</button>
+        </div>
+        <p class="mini-note">비워 두고 발행하면 계약자 이름으로 대신 채워 넣습니다. 피보험자가 미성년자면 위 피보험자 서명은 비워 두셔도 됩니다.</p>
+      </div>
+
+      <div id="consentBox" class="consent-box">
+        <label class="switch-row">
+          <input type="checkbox" id="chkConsentAll" checked />
+          <span>상세 동의서 전체 동의 <em>2~5페이지 '동의함' · 6페이지 '동의하지 않음' 칸</em></span>
+        </label>
+        <div class="chips" id="chipsConsent"></div>
+        <p class="mini-note" id="consentHint"></p>
+      </div>
+    </section>
+
+    <!-- ===== 5. 첨부 ===== -->
+    <section class="panel" data-panel="5">
+      <h2 class="panel-title">영수증 · 진단서를 첨부하세요</h2>
+      <p class="panel-sub">사진(JPG·PNG)과 PDF를 여러 개 한 번에 고를 수 있습니다. 고른 순서대로 청구서 뒤에 합쳐집니다.
+        사진은 고르면 <strong>가장자리 조정</strong> 화면이 열려 문서 테두리를 <strong>자동으로 잡아</strong> 비뚤어진 문서도 반듯하게 펴서 넣습니다.</p>
+
+      <!-- 필요 서류 체크리스트 (v1.11.0) -->
+      <div id="docCheck" class="doc-check">
+        <div class="doc-check-head">
+          <div class="doc-check-title">
+            <strong>📋 필요 서류 체크리스트</strong>
+            <span id="docCheckSub">청구 유형에 맞춰 자동으로 맞춰 드립니다</span>
+          </div>
+          <span id="docCheckBadge" class="doc-check-badge">—</span>
+        </div>
+        <div class="doc-check-inputs">
+          <label class="doc-amount">
+            <span>진료비 총액</span>
+            <input id="docAmount" type="text" inputmode="numeric" autocomplete="off" placeholder="예: 85000" />
+          </label>
+          <label class="doc-nonbenefit">
+            <input type="checkbox" id="docNonBenefit" />
+            <span>비급여 포함 <em>도수·주사·MRI 등</em></span>
+          </label>
+        </div>
+        <div id="docCheckList" class="doc-check-list"></div>
+        <div id="docCheckWarn" class="doc-check-warn hidden"></div>
+        <p class="mini-note" id="docCheckNote">항목을 누르면 ⬜ 미첨부 → ✅ 준비됨 → ➖ 해당없음 순서로 바뀝니다. 첨부한 파일 이름에 서류명이 들어 있으면 자동으로 체크됩니다.</p>
+      </div>
+
+      <div id="dropZone" class="drop-zone">
+        <label class="upload-box" for="fileInput">
+          <span class="upload-icon">📎</span>
+          <strong>파일 선택 · 끌어다 놓기</strong>
+          <span>갤러리 사진 · 카톡 PDF · 스캔본 (여러 개 한 번에)</span>
+          <input id="fileInput" type="file" accept="image/*,application/pdf" multiple hidden />
+        </label>
+        <p class="drop-hint" id="dropHint">💡 PC에서는 영수증·서류 파일을 이 영역으로 <b>끌어다 놓아도</b> 됩니다 (이미지·PDF 여러 개)</p>
+      </div>
+      <div id="attachList" class="attach-list"></div>
+      <p class="mini-note">가로로 긴 사진(진료비 세부내역서 등)은 청구서에서 90도 돌아 세로 A4를 꽉 채웁니다 — 팩스에서 가장 크게 찍힙니다.</p>
+    </section>
+
+    <!-- ===== 6. 발행 ===== -->
+    <section class="panel" data-panel="6">
+      <h2 class="panel-title">청구서를 발행합니다</h2>
+      <div id="summaryBox" class="summary-box"></div>
+
+      <div id="sheetSaveBox" class="sheet-save-box">
+        <label class="switch-row">
+          <input type="checkbox" id="chkSheetAuto" />
+          <span>시트에 고객정보 · 청구이력 자동 저장 <em>PDF를 만들면 구글 시트에 자동으로 기록됩니다</em></span>
+        </label>
+        <div class="field-grid">
+          <label class="field">
+            <span>치료구분</span>
+            <select id="fTreatType">
+              <option value="">자동 판별</option>
+              <option value="통원">통원</option>
+              <option value="입원">입원</option>
+              <option value="수술">수술</option>
+              <option value="진단">진단</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>메모 (선택)</span>
+            <input id="fSheetMemo" type="text" placeholder="예: 서류 3종 첨부" />
+          </label>
+        </div>
+        <p class="mini-note" id="sheetSaveNote">☁️ 구글 시트를 연결하면 발행할 때마다 자동으로 쌓입니다.</p>
+      </div>
+
+      <button id="btnGenerate" class="btn btn-primary btn-lg">📄 청구서 PDF 만들기</button>
+
+      <div id="resultBox" class="result-box hidden">
+        <div class="result-head">
+          <span class="result-icon">✅</span>
+          <div>
+            <strong id="resultTitle">청구서가 완성되었습니다</strong>
+            <p id="resultMeta"></p>
+          </div>
+        </div>
+
+        <div id="resultCards" class="result-cards"></div>
+
+        <div class="result-actions">
+          <a id="btnDownload" class="btn btn-primary" download>다운로드</a>
+          <button id="btnLockSave" class="btn btn-ghost">🔒 잠금 저장</button>
+          <button id="btnShare" class="btn btn-ghost">📤 공유(모바일팩스)</button>
+          <button id="btnDrive" class="btn btn-ghost">☁️ 드라이브 저장</button>
+          <button id="btnMobileSave" class="btn btn-ghost">📱 모바일 발송용 임시저장</button>
+          <button id="btnSheetSave" class="btn btn-ghost">☁️ 시트에 기록 저장</button>
+          <button id="btnPreview" class="btn btn-ghost">👁 미리보기</button>
+          <button id="btnAgain" class="btn btn-ghost btn-again">✏️ 입력 내용 유지하고 다른 보험사 추가 작성</button>
+        </div>
+
+        <div id="faxBox" class="fax-box hidden">
+          <div class="fax-head">📠 보험금 청구 팩스번호</div>
+          <div class="fax-line"><b id="faxInsurer"></b><span class="fax-colon"> : </span><span id="faxNumber" class="fax-number"></span>
+            <button id="btnFaxCopy" class="btn btn-primary btn-sm">복사</button>
+          </div>
+          <p class="mini-note" id="faxNote"></p>
+        </div>
+        <p id="driveStatus" class="mini-note"></p>
+        <p id="mobileStatus" class="mini-note"></p>
+        <p id="pdfPwNote" class="mini-note">☁️ 드라이브 저장본·🔒 잠금본은 열기 비밀번호 552300 으로 잠깁니다. 📤 공유(모바일팩스)는 팩스 앱 호환을 위해 비밀번호 없는 평문입니다.</p>
+        <p class="mini-note">발행한 청구는 상단 <b>📋 청구이력</b>에 자동으로 저장됩니다.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ===== 하단 버튼 ===== -->
+  <footer class="actionbar">
+    <button id="btnPrev" class="btn btn-ghost">이전</button>
+    <button id="btnNext" class="btn btn-primary">다음</button>
+  </footer>
+</div>
+
+<!-- ===== 잠금 해제 모달 ===== -->
+<div id="unlockModal" class="modal hidden">
+  <div class="modal-card">
+    <h3>마스터 비밀번호</h3>
+    <p class="modal-sub">주민번호 전체보기·복사·PDF 발행에 필요합니다.</p>
+    <input id="masterInput" type="password" inputmode="numeric" placeholder="비밀번호" autocomplete="off" />
+    <p id="masterError" class="error-text"></p>
+    <div class="modal-actions">
+      <button id="unlockCancel" class="btn btn-ghost">취소</button>
+      <button id="unlockOk" class="btn btn-primary">잠금 해제</button>
+    </div>
+    <p class="mini-note">초기 체험용 비밀번호는 <b>1234</b> 입니다. 설정에서 바꿀 수 있습니다.</p>
+  </div>
+</div>
+
+<!-- ===== 고객 편집 모달 ===== -->
+<div id="customerModal" class="modal hidden">
+  <div class="modal-card wide">
+    <h3 id="custModalTitle">고객 등록</h3>
+    <button id="custSheet" class="btn btn-ghost btn-sm sheet-pick-btn">☁️ 시트에서 불러오기</button>
+    <div class="field-grid">
+      <label class="field"><span>이름</span><input id="cName" type="text" /></label>
+      <label class="field"><span>연락처</span><input id="cPhone" type="tel" placeholder="010-0000-0000" /></label>
+    </div>
+    <label class="field"><span>주민번호 13자리</span><input id="cRrn" type="text" inputmode="numeric" maxlength="14" placeholder="800101-1234567" /></label>
+    <label class="field"><span>가족 대표 <em>동명이인 구분·계약자 추천에 씁니다</em></span>
+      <div class="family-head-row">
+        <input id="cFamilyHead" type="text" placeholder="예: 홍길동 (부) 또는 대표자 이름" />
+        <button id="btnPickFamily" class="btn btn-ghost btn-sm" type="button">고객에게서 고르기</button>
+      </div>
+    </label>
+    <label class="field"><span>주소</span><input id="cAddress" type="text" /></label>
+    <label class="field"><span>이메일</span><input id="cEmail" type="email" /></label>
+    <div class="field-grid">
+      <label class="field"><span>직장</span><input id="cCompany" type="text" /></label>
+      <label class="field"><span>부서·직무</span><input id="cJob" type="text" /></label>
+    </div>
+    <div class="field-grid">
+      <label class="field"><span>은행</span><input id="cBank" type="text" /></label>
+      <label class="field"><span>예금주</span><input id="cHolder" type="text" /></label>
+    </div>
+    <label class="field"><span>계좌번호</span><input id="cAccount" type="text" /></label>
+    <p id="custError" class="error-text"></p>
+    <div class="modal-actions">
+      <button id="custDelete" class="btn btn-danger hidden">삭제</button>
+      <span class="spacer"></span>
+      <button id="custCancel" class="btn btn-ghost">취소</button>
+      <button id="custSave" class="btn btn-primary">저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 청구 이력 모달 ===== -->
+<div id="historyModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>📋 청구이력</h3>
+        <p class="modal-sub">진행상태를 누르면 바로 저장됩니다 · 이 내용으로 재청구하면 3단계 입력폼이 자동으로 채워집니다.</p>
+      </div>
+      <button id="histClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+
+    <div class="hist-dash">
+      <div class="hist-dash-top">
+        <div class="hist-month">
+          <span class="hist-month-label">이번 달 청구</span>
+          <b id="histMonthTotal">0</b><em>건</em>
+          <span class="hist-month-sub" id="histMonthSub"></span>
+        </div>
+        <div class="seg-toggle" id="histPeriod" role="group" aria-label="기간">
+          <button type="button" data-period="all" class="on">전체</button>
+          <button type="button" data-period="month">이번 달</button>
+        </div>
+      </div>
+      <div class="hist-chips" id="histStatusChips" role="group" aria-label="진행상태별 보기"></div>
+    </div>
+
+    <div class="search-wrap">
+      <input id="histSearch" type="search" placeholder="고객명 · 보험사 · 진단명 · 메모 검색" autocomplete="off" />
+    </div>
+
+    <div id="histCustomerBar" class="hist-custbar hidden">
+      <span id="histCustomerName"></span>
+      <button id="histAllBtn" class="btn btn-sm btn-ghost">전체 이력</button>
+    </div>
+
+    <div class="hist-countbar">
+      <p class="list-count" id="histCount"></p>
+      <button id="histClearLocal" class="btn btn-sm btn-ghost hidden">이 기기 기록 비우기</button>
+    </div>
+    <div id="historyList" class="hist-list"></div>
+    <p class="mini-note" id="histNote">상태·메모는 이 기기에 바로 저장되고, 구글 시트가 연결돼 있으면 시트 청구이력에도 함께 반영됩니다. 시트 기록은 상단 ☁️에서 확인할 수 있습니다.</p>
+  </div>
+</div>
+
+<!-- ===== 설정 모달 ===== -->
+<div id="settingsModal" class="modal hidden">
+  <div class="modal-card wide">
+    <h3>설정</h3>
+
+    <div class="settings-sheet">
+      <div>
+        <strong>☁️ 구글 시트 연동</strong>
+        <p class="mini-note" id="setSheetStatus">연결되지 않았습니다 · 고객 불러오기와 청구이력 자동 저장</p>
+      </div>
+      <button id="setOpenSheet" class="btn btn-primary btn-sm">연결 설정</button>
+    </div>
+
+    <div class="settings-sheet">
+      <div>
+        <strong>☁️ 드라이브 보관함</strong>
+        <p class="mini-note" id="setDriveStatus">구글 드라이브 ‘보험금 청구’ 폴더 · 발행하면 잠금 PDF를 올립니다</p>
+      </div>
+      <label class="mini-check"><input type="checkbox" id="sDriveAuto" /> 자동 저장</label>
+    </div>
+
+    <label class="field">
+      <span>마스터 비밀번호</span>
+      <input id="sMaster" type="password" placeholder="비밀번호 (기존 비밀번호 확인)" />
+    </label>
+    <p class="mini-note">주민번호와 구글 시트 암호문의 열쇠입니다. 바꾸면 이 기기의 주민번호와 시트 암호문을 새 비밀번호로 다시 만듭니다(시트 연결 시). 잊으면 되돌릴 수 없으니 꼭 기억하세요.</p>
+
+    <label class="field">
+      <span>PDF 열기 비밀번호 (드라이브 보관용)</span>
+      <input id="sPdfPw" type="text" inputmode="numeric" autocomplete="off" placeholder="552300" />
+    </label>
+    <p class="mini-note">드라이브에 올리는 잠금 PDF와 <b>🔒 잠금 저장</b>의 열기 비밀번호입니다. 기본값은 <b>552300</b> 이고, 비우고 저장하면 다시 552300이 됩니다. 📤 팩스·공유용 PDF는 이 비밀번호 없이 열립니다.</p>
+    <div class="modal-actions">
+      <button id="setExport" class="btn btn-ghost btn-sm">고객DB 내보내기</button>
+      <span class="spacer"></span>
+      <button id="setCancel" class="btn btn-ghost">닫기</button>
+      <button id="setSave" class="btn btn-primary">저장</button>
+    </div>
+    <p class="version-note">v1.14.4 · 손해보험 11개사 · 5단계 파일 드래그 앤 드롭 · 흰 바탕 스캔도 제목·서명을 자르지 않는 자동 테두리(종이가 사진을 꽉 채운 사진 포함) · PC에서 임시저장한 청구서를 폰에서 바로 모바일팩스 발송(📱 모바일 발송 대기, 보낸 뒤 임시 파일 자동 삭제) · 드라이브 보관함(‘보험금 청구’)에 열기 비밀번호 552300 잠금 PDF 자동 저장 · 📤 팩스는 평문 유지 · 청구서 연락처 하이픈 표기 · 시트는 이름·날짜만 남기고 전부 암호화(AES-256) · 청구이력 사고일은 YYYY-MM-DD 숫자로 유지 · 시트 평문 복원(일괄 복호화) · 계약자·피보험자 분리 입력 · 직전 계약자 자동 추천 · 여러 보험사 동시 발행 · 구글 시트 연동 · 청구이력 진행상태 대시보드 · 저장소 <span id="settingsRepo"></span></p>
+  </div>
+</div>
+
+<!-- ===== 구글 시트 연동 모달 ===== -->
+<div id="sheetModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>☁️ 구글 시트 연동</h3>
+        <p class="modal-sub" id="shStatus">아직 연결하지 않았습니다.</p>
+      </div>
+      <button id="shClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+
+    <label class="field">
+      <span>Apps Script 웹앱 URL</span>
+      <input id="shUrl" type="url" placeholder="https://script.google.com/macros/s/..../exec" />
+    </label>
+    <div class="row-btns">
+      <button id="shSave" class="btn btn-primary btn-sm">저장</button>
+      <button id="shTest" class="btn btn-ghost btn-sm">연결 테스트</button>
+      <button id="shDisconnect" class="btn btn-ghost btn-sm">연결 해제</button>
+    </div>
+    <p class="mini-note" id="shTestNote"></p>
+
+    <div class="sheet-links">
+      <a class="btn btn-ghost btn-sm" href="https://docs.google.com/spreadsheets/d/1PnFb7xVxY9ao67T3RzGMMxbszyGtDLR9J_afsPgB5vM/edit" target="_blank" rel="noopener">📊 시트 열기</a>
+      <button id="shLoadCustomers" class="btn btn-ghost btn-sm">👥 고객 불러오기</button>
+      <button id="shLoadHistory" class="btn btn-ghost btn-sm">📋 최근 청구이력</button>
+    </div>
+    <div class="sheet-enc-box">
+      <div class="sheet-enc-head">
+        <strong>🔒 개인정보 암호화</strong>
+        <span class="badge-enc">AES-256</span>
+      </div>
+      <p class="mini-note">이름(고객정보는 이름·가족대표)과 날짜(접수일시·사고일)만 시트에 남기고, 주민등록번호·전화번호·주소·직업·은행명·계좌번호·메모·보험사·치료구분·병원명·진단명·진행상태·진행메모는 <b>🔒 표시 + 암호문(암호화데이터 열)</b>으로만 저장합니다. 사고일은 <b>2026-12-07</b> 같은 숫자로 시트에 남습니다. 원문은 이 기기의 마스터 비밀번호로만 열립니다.</p>
+      <div class="row-btns">
+        <button id="shMigrate" class="btn btn-ghost btn-sm">🔒 기존 시트 평문 일괄 암호화</button>
+        <button id="shDecrypt" class="btn btn-ghost btn-sm">🔓 기존 시트 평문 복원 (일괄 복호화)</button>
+      </div>
+      <p class="mini-note" id="shMigrateNote">예전에 평문으로 쌓인 행을 한 번에 바꿀 때 누르세요. (잠금 해제 필요)</p>
+      <p class="mini-note" id="shDecryptNote">암호화된 행을 지금 마스터 비밀번호로 풀어 시트에 평문 원문을 되돌립니다. 암호키가 다른 행은 그대로 둡니다. (잠금 해제 필요)</p>
+    </div>
+
+    <p class="list-count" id="shCount"></p>
+    <div id="shList" class="hist-list"></div>
+
+    <details class="guide" id="sheetGuide">
+      <summary>처음 한 번만 하면 되는 설정 <em>약 2분 · 순서대로 따라 하세요</em></summary>
+      <ol class="guide-steps">
+        <li><b>시트 열기</b> — 위 <b>📊 시트 열기</b>를 눌러 대표님 드라이브의 『클레임메이트 고객·청구 관리』를 엽니다.</li>
+        <li><b>Apps Script 열기</b> — 시트 상단 메뉴 [확장 프로그램] → [Apps Script].</li>
+        <li><b>코드 붙여넣기</b> — 받으신 <code>claimmate_apps_script.txt</code> 내용 전체를 붙여넣고 저장합니다. (시트 ID는 이미 들어 있습니다) 팀원은 <a href="https://github.com/preceo/insurance-claim-app/blob/main/apps_script.gs" target="_blank" rel="noopener">apps_script.gs</a>를 쓰면 됩니다.</li>
+        <li><b>웹앱으로 배포</b> — [배포] → [새 배포] → 유형 '웹 앱', 실행 '나', 액세스 '모든 사용자' → 배포. 처음엔 Google 권한 승인 창이 뜨면 <b>[고급] → [안전하지 않은 앱으로 이동] → [허용]</b>을 눌러 주세요. 나온 URL(<code>…/exec</code>)을 복사합니다.</li>
+        <li><b>URL 붙여넣기</b> — 위 칸에 붙여넣고 <b>저장</b> → <b>연결 테스트</b>. '연결됨'이 나오면 끝입니다.</li>
+      </ol>
+      <p class="mini-note">이 URL을 아는 사람은 시트에 기록할 수 있으니 남에게 공유하지 마세요. 시트는 비공개로 유지됩니다.</p>
+    </details>
+  </div>
+</div>
+
+<!-- ===== 시트 고객 불러오기 모달 ===== -->
+<div id="importModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3 id="impTitle">👥 시트에서 고객 불러오기</h3>
+        <p class="modal-sub" id="impSub">이름 · 전화번호로 검색하고, 고객을 누르면 폼에 자동으로 채워집니다.</p>
+      </div>
+      <button id="impClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+    <div class="search-wrap">
+      <input id="impSearch" type="search" placeholder="이름 · 전화번호" autocomplete="off" />
+    </div>
+    <div class="row-btns" id="impRowBtns">
+      <button id="impReload" class="btn btn-ghost btn-sm">🔄 시트에서 새로고침</button>
+      <button id="impOpenSheet" class="btn btn-ghost btn-sm">☁️ 연동 설정</button>
+    </div>
+    <p class="list-count" id="impCount"></p>
+    <div id="impList" class="customer-list"></div>
+  </div>
+</div>
+
+<div id="cropModal" class="crop-modal hidden">
+  <div class="crop-top">
+    <button type="button" id="cropClose" class="crop-x" title="닫기">✕</button>
+    <div class="crop-heading">
+      <strong>가장자리 조정</strong>
+      <span id="cropStep">1 / 1</span>
+      <span class="crop-ver" id="cropVer">v1.14.4</span>
+    </div>
+    <button type="button" id="cropSkip" class="crop-skip">이대로 건너뛰기</button>
+  </div>
+
+  <div class="crop-stage" id="cropStage">
+    <div class="crop-frame" id="cropFrame">
+      <canvas id="cropCanvas"></canvas>
+      <div id="cropHandles" class="crop-handles"></div>
+    </div>
+    <p class="crop-tip" id="cropTip">초록 핸들을 끌어 문서 네 모서리를 맞추세요 · 안쪽으로 밀면 여백이 잘립니다</p>
+    <p class="crop-tip crop-tip-sub">‘선명한 문서’는 그림자·조명을 지워 흰 바탕에 글씨·도장만 남깁니다</p>
+    <div id="cropBusy" class="crop-busy hidden"><span>🪄</span>보정 중…</div>
+  </div>
+
+  <div class="crop-bottom">
+    <div class="crop-auto-row">
+      <label class="crop-switch">
+        <input type="checkbox" id="cropAuto" checked />
+        <span class="crop-switch-ui" aria-hidden="true"></span>
+        <span class="crop-switch-label">자동 여백 맞춤</span>
+      </label>
+      <span class="crop-auto-state" id="cropAutoState" data-state="idle">테두리 자동</span>
+    </div>
+    <div class="crop-modes" id="cropModes">
+      <button type="button" data-mode="original">원본 컬러</button>
+      <button type="button" data-mode="sharp" class="on">선명한 문서</button>
+      <button type="button" data-mode="bw">흑백 스캔</button>
+    </div>
+    <div class="crop-tools">
+      <button type="button" id="cropRotL" class="crop-tool"><span>⟲</span>좌 90°</button>
+      <button type="button" id="cropRotR" class="crop-tool"><span>⟳</span>우 90°</button>
+      <button type="button" id="cropAutoFit" class="crop-tool crop-tool-auto"><span>✨</span>자동 맞춤</button>
+      <button type="button" id="cropReset" class="crop-tool"><span>⛶</span>전체</button>
+      <button type="button" id="cropApply" class="crop-apply">✔ 적용</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 📱 모바일 발송 대기 (v1.14.0) ===== -->
+<div id="mobileModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <h3>📱 모바일 발송 대기</h3>
+        <p class="modal-sub">PC에서 임시저장한 청구서를 폰에서 모바일팩스로 보냅니다 · 공유가 끝나면 드라이브 임시 파일은 자동 삭제</p>
+      </div>
+      <button id="mobClose" class="icon-btn close-x" title="닫기">✕</button>
+    </div>
+    <div class="row-btns">
+      <button id="mobReload" class="btn btn-ghost btn-sm">🔄 새로고침</button>
+    </div>
+    <p class="list-count" id="mobileNote"></p>
+    <div id="mobileList" class="mob-list"></div>
+    <p class="mini-note">드라이브 「보험금 청구/_모바일발송대기」의 <b>평문</b> PDF입니다. 📤 공유가 끝나면 앱이 바로 지우고, 남은 파일은 <b>발송완료 · 임시파일 삭제</b>로 지울 수 있습니다. 이 기기에서 ☁️ 시트 연동(PC와 같은 웹앱 URL)이 한 번 필요합니다.</p>
+  </div>
+</div>
+
+<!-- ===== 확인 대화상자 (브라우저 기본 확인창 대신 — 미니앱·웹 공용) ===== -->
+<div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal-card confirm-card">
+    <h3 id="confirmTitle">확인</h3>
+    <p class="modal-sub confirm-msg" id="confirmMsg"></p>
+    <div class="modal-actions">
+      <button id="confirmCancel" class="btn btn-ghost">취소</button>
+      <button id="confirmOk" class="btn btn-primary">확인</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/pdf-encrypt-lite.umd.js"></script>
 <script src="vendor/fontkit.umd.min.js"></script>
