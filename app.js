@@ -88,7 +88,7 @@
   const LS_QUEUE_DEL = 'cm.queue.del.v1';       // 시트에서 못 지운 삭제 표시 (v1.16.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.16.0';
+  const APP_VERSION = '1.17.0';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
@@ -105,6 +105,7 @@
 
   const state = {
     step: 1,
+    view: 'queue',         // queue = 청구 대기 화면 / claim = 청구서 작성 (v1.17.0)
     templates: [],
     template: null,        // 대표 양식(선택한 첫 보험사) — 2~5단계 UI 기준
     selectedIds: [],       // 선택한 보험사 id (선택 순서 유지)
@@ -951,6 +952,10 @@
       : '연결되지 않았습니다 · 고객 불러오기와 청구이력 자동 저장';
     const note = $('#sheetSaveNote');
     if (note && !on) note.textContent = '☁️ 구글 시트를 연결하면 발행할 때마다 고객정보·청구이력이 자동으로 쌓입니다.';
+    /* 화면 탭(청구 대기 / 새 청구서)도 연결 상태를 따라간다 (v1.17.0) */
+    const tabs = $('#viewTabs');
+    if (tabs) tabs.classList.toggle('hidden', !on);
+    if (!on && state.view === 'queue') { state.view = 'claim'; document.body.classList.remove('view-queue'); }
   }
 
   function openSheetModal() {
@@ -5827,8 +5832,40 @@
   }
 
   /* ---------------- 내비게이션 ---------------- */
+  /* 화면 탭(청구 대기 / 새 청구서) 상태를 맞춘다 — v1.17.0 */
+  function syncViewTabs() {
+    const on = sheetConnected();
+    const tabs = $('#viewTabs');
+    if (tabs) tabs.classList.toggle('hidden', !on);
+    $$('#viewTabs [data-vtab]').forEach((b) => b.classList.toggle('on', b.dataset.vtab === state.view));
+    document.body.classList.toggle('view-queue', state.view === 'queue' && on);
+  }
+
+  /* 화면 전환 — queue: 청구 대기 / claim: 청구서 작성 */
+  function setView(view) {
+    const next = (view === 'claim') ? 'claim' : 'queue';
+    if (next === 'queue' && !sheetConnected()) {
+      // 시트 연결이 없으면 대기 목록 자체가 없으니 작성 화면을 보여 준다
+      state.view = 'claim';
+      syncViewTabs();
+      go(state.step || 1);
+      return;
+    }
+    state.view = next;
+    syncViewTabs();
+    if (next === 'queue') {
+      renderQueue();
+      loadQueue(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      go(state.step || 1);
+    }
+  }
+
   function go(step) {
     state.step = Math.max(1, Math.min(6, step));
+    state.view = 'claim';
+    syncViewTabs();
     $$('.panel').forEach((p) => p.classList.toggle('active', Number(p.dataset.panel) === state.step));
     $$('.step').forEach((s) => {
       const n = Number(s.dataset.step);
@@ -5839,12 +5876,11 @@
     $('#btnNext').classList.toggle('btn-ghost', state.step === 6);
     if (state.step === 6) renderSummary();
     if (state.step === 1 || state.step === 2) {
-      // 청구 대기·진행 목록은 첫 화면(1단계)에서만 보인다 (v1.15.0)
-      renderQueue();
-      if (state.step === 1 && sheetConnected()) loadQueue(false);
+      renderQueue();                    // 탭 배지 숫자만 갱신 (목록은 대기 화면에서 보입니다)
+      if (state.step === 2) loadQueue(false);
     }
     const qb = $('#claimQueue');
-    if (qb) qb.classList.toggle('hidden', state.step !== 1 || !sheetConnected());
+    if (qb) qb.classList.toggle('hidden', state.view !== 'queue' || !sheetConnected());
     renderQueueClaimBar();
     if (state.step === 2) { renderCustomers(); renderContractorUI(); ensureSheetCustomersLoaded(); }
     if (state.step === 1) renderInsurers();
@@ -6556,11 +6592,24 @@
   function renderQueue() {
     const box = $('#claimQueue');
     if (!box) return;
-    const on = sheetConnected();
-    box.classList.toggle('hidden', !on || state.step !== 1);
-    if (!on) return;
+    const connected = sheetConnected();
+    const show = connected && state.view === 'queue';
+    box.classList.toggle('hidden', !show);
+    /* 화면 탭 · 배지 (v1.17.0) — 시트 연결이 있어야만 보인다 */
+    const tabs = $('#viewTabs');
+    if (tabs) tabs.classList.toggle('hidden', !connected);
+    $$('#viewTabs [data-vtab]').forEach((b) => b.classList.toggle('on', b.dataset.vtab === state.view));
+    document.body.classList.toggle('view-queue', show);
+    const badge = $('#vtabQueueCount');
+    if (badge) {
+      const openItems = (state.queue.items || []).filter((it) => it.state !== 'paid');
+      badge.textContent = String(openItems.length);
+      badge.hidden = !openItems.length;
+    }
+    if (!connected) return;
     const items = state.queue.items || [];
     const counts = queueCounts(items);
+    if (!show) return;   /* 작성 화면에서는 목록을 다시 그리지 않는다 */
     const sum = $('#queueSummary');
     if (sum) {
       sum.innerHTML = state.queue.loading && !items.length
@@ -6856,7 +6905,16 @@
     pad.init();
     pad2.init();
     go(1);
-    if (sheetConnected()) loadQueue(true);   // 청구 대기 목록 첫 호출 (v1.15.0)
+    if (sheetConnected()) {
+      loadQueue(true);        // 청구 대기 목록 첫 호출 (v1.15.0)
+      setView('queue');       // v1.17.0 — 첫 화면은 청구 대기
+    } else {
+      setView('claim');
+    }
+
+    // 화면 탭 (v1.17.0)
+    $$('#viewTabs [data-vtab]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.vtab)));
+    if ($('#queueToClaim')) $('#queueToClaim').addEventListener('click', () => setView('claim'));
 
     // 이벤트
     $('#btnNext').addEventListener('click', next);

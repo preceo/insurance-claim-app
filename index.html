@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
 <meta name="theme-color" content="#0f2540" />
 <title>클레임메이트</title>
-<link rel="stylesheet" href="styles.css?v=1.16.0" />
+<link rel="stylesheet" href="styles.css?v=1.17.0" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📄</text></svg>" />
 </head>
 <body>
@@ -29,6 +29,12 @@
     </div>
   </header>
 
+  <!-- ===== 화면 전환 (v1.17.0 — 청구 대기 / 새 청구서) ===== -->
+  <nav class="view-tabs hidden" id="viewTabs" aria-label="화면 전환">
+    <button type="button" data-vtab="queue" class="on"><span class="vt-i" aria-hidden="true">🗂</span>청구 대기 <b id="vtabQueueCount">0</b></button>
+    <button type="button" data-vtab="claim"><span class="vt-i" aria-hidden="true">➕</span>새 청구서 작성</button>
+  </nav>
+
   <!-- ===== 진행 표시 ===== -->
   <nav class="steps" id="steps">
     <button class="step" data-step="1"><i>1</i><span>보험사</span></button>
@@ -46,7 +52,7 @@
       <button id="queueClaimClear" class="btn btn-ghost btn-xs" type="button">연결 해제</button>
     </div>
 
-    <!-- ===== 청구 대기 · 진행 상황 (v1.15.0) ===== -->
+    <!-- ===== 청구 대기 · 진행 상황 (v1.15.0 · v1.17.0 화면 하나로) ===== -->
     <section id="claimQueue" class="queue hidden">
       <div class="queue-head">
         <div>
@@ -62,6 +68,7 @@
       <div id="queueFilter" class="queue-filter"></div>
       <div id="queueList" class="queue-list"></div>
       <p id="queueNote" class="mini-note"></p>
+      <button id="queueToClaim" class="queue-to-claim" type="button">보험사 선택부터 새 청구 시작 →</button>
     </section>
 
 
@@ -462,7 +469,7 @@
   </main>
 
   <!-- ===== 하단 버튼 ===== -->
-  <footer class="actionbar">
+  <footer class="actionbar" id="actionbar">
     <button id="btnPrev" class="btn btn-ghost">이전</button>
     <button id="btnNext" class="btn btn-primary">다음</button>
   </footer>
@@ -808,6 +815,6 @@
 <script src="vendor/fontkit.umd.min.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
 <script src="crop.js?v=1.14.4"></script>
-<script src="app.js?v=1.16.0"></script>
+<script src="app.js?v=1.17.0"></script>
 </body>
 </html>
