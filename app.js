@@ -88,7 +88,7 @@
   const LS_QUEUE_DEL = 'cm.queue.del.v1';       // 시트에서 못 지운 삭제 표시 (v1.16.0)
   const CANARY_TEXT = 'CM-PILOT-OK';
   const DEFAULT_MASTER = '1234';
-  const APP_VERSION = '1.17.1';
+  const APP_VERSION = '1.17.2';
   const DEFAULT_PDF_PW = '552300';     // PDF 열기 비밀번호 기본값 (대표님 지정, v1.13.0)
   const DRIVE_FOLDER = '보험금 청구';   // 드라이브 보관 폴더 이름 (v1.13.0)
   const MOBILE_FOLDER = '_모바일발송대기';   // 그 아래 PC→폰 임시 평문 PDF 폴더 (v1.14.0)
